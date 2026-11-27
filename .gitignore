@@ -25,3 +25,6 @@ __pycache__/
 
 # 本地个人文件，禁止上传
 RULES.local.md
+
+# Isolated agent worktrees
+/.worktrees/
