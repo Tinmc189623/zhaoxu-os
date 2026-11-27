@@ -223,6 +223,32 @@ static int install_identity_map(u64 hhdm, u64 physical_base,
 }
 
 /* Fill boot_info from the Limine responses.  Returns NULL on failure. */
+/* Apply the combined image's dynamic relocations (RELATIVE and IRELATIVE)
+ * before any FreeBSD function is called: the FreeBSD object set carries
+ * ifunc slots for bzero/memcpy and they must point at real code, not at the
+ * unrelocated resolver addends. */
+struct zx_rela {
+    u64 offset;
+    u64 info;
+    u64 addend;
+};
+
+extern const struct zx_rela __rela_start[], __rela_end[];
+
+void yuanshuo_apply_relocations(void)
+{
+    for (const struct zx_rela *rela = __rela_start; rela < __rela_end;
+         rela++) {
+        u32 type = (u32)(rela->info & 0xffffffffu);
+        if (type == 8) { /* R_X86_64_RELATIVE */
+            *(u64 *)(usize)rela->offset = rela->addend;
+        } else if (type == 37) { /* R_X86_64_IRELATIVE */
+            u64 (*resolve)(void) = (u64(*)(void))(usize)rela->addend;
+            *(u64 *)(usize)rela->offset = resolve();
+        }
+    }
+}
+
 __attribute__((used)) struct boot_info *limine_boot_prepare(void)
 {
     if (!LIMINE_BASE_REVISION_SUPPORTED(g_limine_base_revision) ||

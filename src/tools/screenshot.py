@@ -241,13 +241,29 @@ def main():
     delay = ruby_to_f(sys.argv[1]) if len(sys.argv) > 1 else 2.0
     shot = sys.argv[2] if len(sys.argv) > 2 else "out/desk.png"
 
+    # The installer target is overridable so the same ISO can be exercised
+    # against a blank disk, a pre-partitioned disk, or another bus.
+    target_img = env_or("SMOKE_TARGET_IMG", "out/target.img")
+    install_bus = env_or("SMOKE_INSTALL_BUS", "ide")
+    if install_bus == "nvme":
+        target_drive = [
+            "-drive if=none,id=zdst,format=raw,file=" + target_img,
+            "-device nvme,drive=zdst,serial=ZXNVME0",
+        ]
+    elif install_bus == "ide":
+        target_drive = [
+            "-drive if=none,id=zdst,format=raw,file=" + target_img,
+            "-device ide-hd,drive=zdst,bus=ide.5",
+        ]
+    else:
+        abort("SMOKE_INSTALL_BUS must be ide or nvme")
+
     # q35 exposes six single-unit IDE ports; ide.2/ide.3 collide with ide.1 on
     # some QEMU builds, so put the installer extras on ide.4/ide.5.
     installer_disks = [
         "-drive if=none,id=zsrc,format=raw,file=out/efi.img",
         "-device ide-hd,drive=zsrc,bus=ide.4",
-        "-drive if=none,id=zdst,format=raw,file=out/target.img",
-        "-device ide-hd,drive=zdst,bus=ide.5",
+        *target_drive,
     ]
     boot = env_or("SMOKE_BOOT", "esp")
     # ISO images are named zhaoxu-os_x64_{version}_{build}_ld.iso.
@@ -284,16 +300,11 @@ def main():
     elif boot == "iso-install":
         # A blank target on ide.1 and no ZHAOXUDATA volume, so the graphical
         # installer opens instead of exiting early.
-        drives = [
-            iso_drive,
-            "-drive if=none,id=zdst,format=raw,file=out/target.img",
-            "-device ide-hd,drive=zdst,bus=ide.1",
-        ]
+        drives = [iso_drive, *target_drive]
     elif boot == "installed":
-        drives = [
-            "-drive if=none,id=zdst,format=raw,file=out/target.img",
-            "-device ide-hd,drive=zdst,bus=ide.0",
-        ]
+        # The installed disk must sit on the boot port, unlike a setup target.
+        drives = [target_drive[0],
+                  target_drive[1].replace("bus=ide.5", "bus=ide.0")]
     else:
         abort("SMOKE_BOOT must be esp, iso, iso-nodata, iso-data, iso-install or installed")
 
@@ -357,8 +368,11 @@ def main():
     for reader in readers:
         reader.join(timeout=1.0)
 
+    # Kill only this test's QEMU: a broad pkill would also take down the
+    # FreeBSD build VM that the OS_5P port uses on another monitor.
     subprocess.run(
-        ["wsl", "-d", distro, "--", "pkill", "-f", "qemu-system-x86_64"],
+        ["wsl", "-d", distro, "--", "pkill", "-f",
+         "monitor tcp:127.0.0.1:45454"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

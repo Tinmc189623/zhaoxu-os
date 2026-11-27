@@ -143,6 +143,7 @@
 #define SYS_ACCESS          104
 #define SYS_READLINK        105
 #define SYS_LAST_ERROR      112
+#define SYS_CONSOLE_CLEAR   113
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -1546,6 +1547,10 @@ void syscall_dispatch(struct interrupt_frame *frame)
         break;
     case SYS_LAST_ERROR:
         result = sys_last_error();
+        break;
+    case SYS_CONSOLE_CLEAR:
+        console_clear();
+        result = 0;
         break;
     case SYS_RT_SIGACTION:
         result = sys_rt_sigaction(process, frame->rdi, frame->rsi, frame->rdx,

@@ -257,6 +257,55 @@ u32 io287_driver_count(void)
     return g_driver_count;
 }
 
+void io287_retain(struct io287_device *dev)
+{
+    if (!dev)
+        return;
+    u64 flags = spin_lock_irqsave(&g_lock);
+    if (dev->used)
+        dev->refs++;
+    spin_unlock_irqrestore(&g_lock, flags);
+}
+
+void io287_release(struct io287_device *dev)
+{
+    if (!dev)
+        return;
+    u64 flags = spin_lock_irqsave(&g_lock);
+    if (dev->used && dev->refs)
+        dev->refs--;
+    spin_unlock_irqrestore(&g_lock, flags);
+}
+
+int io287_unregister_driver(const struct io287_driver *driver)
+{
+    if (!driver)
+        return -1;
+    u64 flags = spin_lock_irqsave(&g_lock);
+    u32 found = IO287_NONE;
+    for (u32 i = 0; i < g_driver_count; i++) {
+        if (g_drivers[i] == driver) {
+            found = i;
+            break;
+        }
+    }
+    if (found == IO287_NONE) {
+        spin_unlock_irqrestore(&g_lock, flags);
+        return -1;
+    }
+    for (u32 i = 0; i < g_device_count; i++) {
+        if (g_devices[i].used && g_devices[i].driver == found) {
+            spin_unlock_irqrestore(&g_lock, flags);
+            return -1;
+        }
+    }
+    for (u32 i = found; i + 1 < g_driver_count; i++)
+        g_drivers[i] = g_drivers[i + 1];
+    g_driver_count--;
+    spin_unlock_irqrestore(&g_lock, flags);
+    return 0;
+}
+
 /* Class/vendor/device match; the class mask selects which class bits count. */
 static int match_device(const struct io287_device *dev,
                         const struct io287_match *match)

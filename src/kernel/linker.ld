@@ -32,9 +32,11 @@ SECTIONS
      * page (0x...556bc0 instead of 0x...557000).  Pin it to a fresh page. */
     .rela.dyn : ALIGN(4096)
     {
+        __rela_start = .;
         *(.rela.dyn)
         *(.rela.plt)
         *(.rela.*)
+        __rela_end = .;
     }
 
     /* clang emits .note.gnu.property into the FreeBSD objects; it would start

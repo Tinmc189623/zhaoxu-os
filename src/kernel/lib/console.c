@@ -16,6 +16,7 @@
 
 static void (*output_sink)(char c);
 static void (*color_sink)(enum console_color fg, enum console_color bg);
+static void (*clear_sink)(void);
 /* Set once the setup disc's framebuffer console owns the screen: kernel
  * diagnostics keep going to the log ring and serial but no longer overwrite
  * the installer's text. */
@@ -52,6 +53,8 @@ void console_init(const struct boot_info *bi)
 
 void console_clear(void)
 {
+    if (clear_sink)
+        clear_sink();
 }
 
 void console_putc(char c)
@@ -123,6 +126,11 @@ void console_set_color_sink(void (*sink)(enum console_color fg,
                                          enum console_color bg))
 {
     color_sink = sink;
+}
+
+void console_set_clear_sink(void (*sink)(void))
+{
+    clear_sink = sink;
 }
 
 u32 console_columns(void)

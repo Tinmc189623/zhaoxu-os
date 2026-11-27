@@ -144,19 +144,20 @@ int fbcon_init(const struct boot_info *boot)
 
     g_cols = FBCON_COLS;
     g_rows = FBCON_ROWS;
-    /* Fit the grid while keeping the 2x glyphs: shrink cells on small
-     * screens instead of clipping the installer's 80 columns. */
-    g_cell_w = FBCON_CELL_W;
-    g_cell_h = FBCON_CELL_H;
-    while (g_cols * g_cell_w > g_fb.width || g_rows * g_cell_h > g_fb.height) {
-        if (g_cell_w <= 8 || g_cell_h <= 16)
-            break;
-        g_cell_w /= 2;
-        g_cell_h /= 2;
-    }
+    /* Fill the framebuffer with the 80x25 grid instead of floating a fixed
+     * 1280x800 block in the middle: the setup disc is a text console, so it
+     * starts at the screen's top-left and uses the whole display. */
+    g_cell_w = g_fb.width / g_cols;
+    g_cell_h = g_fb.height / g_rows;
+    if (g_cell_w < 8)
+        g_cell_w = 8;
+    if (g_cell_h < 8)
+        g_cell_h = 8;
     if (g_cols * g_cell_w > g_fb.width || g_rows * g_cell_h > g_fb.height)
         return 0;
     g_scale = g_cell_w / 8;
+    if (g_cell_h / 8 < g_scale)
+        g_scale = g_cell_h / 8;
     if (g_scale < 1)
         g_scale = 1;
 

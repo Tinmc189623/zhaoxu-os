@@ -35,6 +35,8 @@ void console_set_sink(void (*sink)(char c));
  * framebuffer console); char sinks only receive glyphs, not attributes. */
 void console_set_color_sink(void (*sink)(enum console_color fg,
                                          enum console_color bg));
+/* Clear the screen console and home its cursor (the setup disc's fbcon). */
+void console_set_clear_sink(void (*sink)(void));
 /* Keep kernel diagnostics (kprintf) off the screen while a text installer
  * owns it; the log ring and serial still receive them. */
 void console_write_kernel(const char *s);

@@ -95,11 +95,11 @@ static void line(const char *text)
     u_puts("\n");
 }
 
-/* Push earlier screens off the 80x25 console. */
+/* Clear the 80x25 console and home the cursor; the old newline loop left
+ * the cursor on the bottom-left row and scrolled every screen. */
 static void clear_screen(void)
 {
-    for (int i = 0; i < 30; i++)
-        u_puts("\n");
+    sys_console_clear();
 }
 
 static void enter_raw_mode(void)

@@ -2,11 +2,11 @@
 
 # Zhaoxu OS
 
-**A microkernel operating system for x86_64**
+**A hybrid-kernel operating system for x86_64**
 
-Yuanshuo kernel · Aqua Desktop Environment · Limine · ZXE v1
+OS_5P · Aqua Desktop Environment · Limine · ZXE v1
 
-<kbd>Microkernel</kbd> <kbd>Ring 3 drivers</kbd> <kbd>UEFI + Legacy BIOS</kbd> <kbd>MBR + GPT</kbd> <kbd>FAT32 + ext4</kbd>
+<kbd>Hybrid kernel</kbd> <kbd>Ring 3 drivers</kbd> <kbd>UEFI + Legacy BIOS</kbd> <kbd>MBR + GPT</kbd> <kbd>FAT32 + ext4</kbd>
 
 [OSHub](https://oshub.org/projects/zhaoxu-os) · [GitHub](https://github.com/Tinmc189623/zhaoxu-os) · [GitCode](https://gitcode.com/2503_94276351/zhaoxu-os)
 
@@ -16,7 +16,7 @@ Yuanshuo kernel · Aqua Desktop Environment · Limine · ZXE v1
 
 ---
 
-Zhaoxu OS boots through **Limine** on UEFI and legacy BIOS from a single hybrid ISO. **Yuanshuo** is the C microkernel; in the installed system, hardware drivers, the **Aqua Desktop Environment**, **Desktop Window Compositor** and **Desktop Window Manager** all run in Ring 3. Applications are **ZXE v1** executables using the **Z64 1.0** system interface. The 0.8.0 ISO is a setup disc and never starts that desktop.
+Zhaoxu OS boots through **Limine** on UEFI and legacy BIOS from a single hybrid ISO. **OS_5P** is the hybrid kernel: **Yuanshuo** (the C microkernel core), **IO/287** (the in-kernel device framework) and the **FreeBSD BSD layer**. In the installed system, hardware drivers, the **Aqua Desktop Environment**, **Desktop Window Compositor** and **Desktop Window Manager** all run in Ring 3. Applications are **ZXE v1** executables using the **Z64 1.0** system interface. The 0.8.0 ISO is a setup disc and never starts that desktop.
 
 ## Release 0.8.0
 
@@ -49,7 +49,7 @@ These names appear in the tree, the plans or the history, but they are not compo
 **Installer.** The ISO boots straight into setup: the default Limine entry passes `cmdline: install`, and the kernel starts a text-mode setup program on the console, the way an XP setup disc behaves. It walks through welcome, licence, disk selection, GPT/MBR and data-partition choice, a format warning and a progress screen, then stops on a completion screen where ENTER reboots and ESC stays on the text console. No desktop and no compositor run on the medium. GPT is the default, MBR behind an advanced toggle. Custom layout adjusts the FAT32 ESP and an optional FAT32 `ZHAOXUDATA` partition; the ext4 root takes the rest. Because Limine 12 reads FAT and ISO9660 but not ext4, the ESP carries `KERNEL.ELF`, `MiSans.ttf` and `WALL.RGB` under
 `/boot/limine`.
 
-**Kernel.** Yuanshuo owns CPU, memory, scheduling, IPC, VFS core and the page tables. User images load in `[1 TiB, 1 TiB + 1 GiB)` at a random 64 KiB-aligned base with W^X enforced. Z64 1.0 syscalls use `int 0x80` with `rax`, `rdi`, `rsi`, `rdx`, `r10`; numbers 0–84 are the legacy surface (files, processes, IPC, block I/O, install, fork/exec, pipes, `dup2`, `ioctl`, `stat`, directories), and 85–105 plus 112 are the glibc-facing block documented above.
+**Kernel.** In OS_5P, **Yuanshuo** owns CPU, memory, scheduling, IPC and the page tables; VFS belongs to the BSD layer (rule 51). User images load in `[1 TiB, 1 TiB + 1 GiB)` at a random 64 KiB-aligned base with W^X enforced. Z64 1.0 syscalls use `int 0x80` with `rax`, `rdi`, `rsi`, `rdx`, `r10`; numbers 0–84 are the legacy surface (files, processes, IPC, block I/O, install, fork/exec, pipes, `dup2`, `ioctl`, `stat`, directories), and 85–105 plus 112 are the glibc-facing block documented above.
 
 **Storage.** `/` is an initramfs-backed rootfs with copy-up to ramfs; `/mnt` is the FAT32 `ZHAOXUDATA` volume or the embedded data mirror. `/bin/ext4fs` is the only process holding the trusted block capability.
 
@@ -145,11 +145,11 @@ These are open items, listed so the release notes are not mistaken for a complet
 
 ## License
 
-This project is licensed under the [GNU General Public License v2.0](LICENSE) (GPL-2.0-only). The FreeBSD personality is BSD-2-Clause and compatible; CDDL-only subsystems stay unlinked. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This project is licensed under the [GNU General Public License v2.0](LICENSE) (GPL-2.0-only). The FreeBSD BSD layer is BSD-2-Clause and compatible; CDDL-only subsystems stay unlinked. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <div align="center">
 
-**Zhaoxu OS, Yuanshuo**. Built with C / GAS / Ada / C++ / Python.
+**Zhaoxu OS, OS_5P**. Built with C / GAS / Ada / C++ / Python.
 
 Copyright (C) 2026 Nexsteaduser, Nexlyh, Tinmc189623. All Rights Reserved. Email: admin@nexsteaduser.com
 

@@ -90,6 +90,12 @@ u32 io287_driver_count(void);
 int io287_probe_all(void);
 int io287_selftest(void);
 
+/* IOKit-style object lifetime: every attached device carries a reference;
+ * drivers may be unregistered only once no device is attached to them. */
+void io287_retain(struct io287_device *dev);
+void io287_release(struct io287_device *dev);
+int io287_unregister_driver(const struct io287_driver *driver);
+
 #ifdef __cplusplus
 }
 #endif

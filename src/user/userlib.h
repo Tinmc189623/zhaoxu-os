@@ -113,6 +113,7 @@ typedef unsigned long long u64;
 #define SYS_ACCESS           104
 #define SYS_READLINK         105
 #define SYS_LAST_ERROR       112
+#define SYS_CONSOLE_CLEAR    113
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
@@ -920,6 +921,12 @@ enum user_console_color {
 static inline long sys_console_color(unsigned long fg, unsigned long bg)
 {
     return syscall3(SYS_CONSOLE_COLOR, (long)fg, (long)bg, 0);
+}
+
+/* Clear the text console and home its cursor (the setup disc's fbcon). */
+static inline long sys_console_clear(void)
+{
+    return syscall3(SYS_CONSOLE_CLEAR, 0, 0, 0);
 }
 
 /* Create a pseudo-terminal pair: fds = {master_read, slave_write,

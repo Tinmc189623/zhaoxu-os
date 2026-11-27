@@ -18,6 +18,7 @@
 #include <io.h>
 #include <klog.h>
 #include <panic.h>
+#include <io.h>
 #include <kprintf.h>
 #include <mem.h>
 #include <mmu.h>
@@ -81,6 +82,14 @@ const struct boot_info *boot_get_info(void)
     return &g_boot;
 }
 
+/* Raw COM1 stage marker for the OS_5P early-boot bisect. */
+static void early_mark(char c)
+{
+    while ((inb(0x3FD) & 0x20) == 0)
+        ;
+    outb(0x3F8, (u8)c);
+}
+
 void kernel_main(struct boot_info *boot)
 {
     if (!boot || boot->magic != BOOT_MAGIC) {
@@ -91,18 +100,31 @@ void kernel_main(struct boot_info *boot)
     g_boot.rsdp = apic_locate_rsdp(g_boot.rsdp);
 
     gdt_init();
+    early_mark('1');
     idt_init();
+    early_mark('2');
     pic_init();
+    early_mark('3');
 
     pmm_init(&g_boot);
+    early_mark('4');
     vmm_init(&g_boot);
+    early_mark('5');
     heap_init();
+    early_mark('6');
 
     dev_memory_init();
+    early_mark('7');
     console_init(&g_boot);
+    early_mark('8');
+    kprintf("[boot] fb 0x%llx %ux%u pitch %u\n",
+            (unsigned long long)g_boot.framebuffer_base,
+            (unsigned)g_boot.width, (unsigned)g_boot.height,
+            (unsigned)g_boot.pitch);
     /* The boot animation owns the screen until the Ring3 display service is
      * ready.  Setup discs run it too, then hand the screen to fbcon. */
     splash_begin(&g_boot);
+    early_mark('9');
 
     console_set_color(COLOR_LIGHT_CYAN, COLOR_BLACK);
     kprintf("Zhaoxu OS %s \"%s\" (build %s)\n",
@@ -548,6 +570,7 @@ void kernel_main(struct boot_info *boot)
         if (fbcon_init(&g_boot)) {
             console_set_sink(fbcon_putc);
             console_set_color_sink(fbcon_set_color);
+            console_set_clear_sink(fbcon_clear);
             console_set_kernel_mute(1);
         }
         console_set_color(COLOR_LIGHT_GRAY, COLOR_BLUE);
