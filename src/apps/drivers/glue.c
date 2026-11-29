@@ -101,6 +101,15 @@ u64 pmm_alloc_page(void)
     return sys_dev_alloc_page();
 }
 
+/* Map a device BAR that lives above the 4 GiB identity window. */
+u64 driver_map_phys(u64 physical, u64 size)
+{
+    long mapped = sys_map_phys((unsigned long)physical, (unsigned long)size);
+    if (mapped <= 0)
+        return 0;
+    return (u64)mapped;
+}
+
 static void serial_putc_raw(char c)
 {
     while ((inb(COM1 + 5) & 0x20) == 0)

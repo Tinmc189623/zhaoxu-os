@@ -4,10 +4,14 @@
 #include <idt.h>
 #include <types.h>
 
-#define MAX_PROCESSES 16
+/* Rule 60 puts every driver in its own process; 16 slots could not hold the
+ * driver set plus the desktop, setup and their children. */
+#define MAX_PROCESSES 64
 
 struct thread;
 struct address_space;
+struct process;
+struct zxe_ld_module;
 
 struct process_info {
     int active;
@@ -29,7 +33,11 @@ int process_run_image(const u8 *image, u64 size, const char *name,
 long process_fork(struct interrupt_frame *frame);
 long process_exec(struct interrupt_frame *frame, const char *path,
                   int argc, char **argv);
-struct process;
+/* ZXE v1.1 runtime loading used by the dlopen()/dlclose() syscalls. */
+int zxe_dlopen(struct process *process, const char *path,
+               struct zxe_ld_module *out);
+int zxe_dlclose(struct process *process, u32 handle);
+
 struct process *process_current(void);
 u64 process_self_pid(void);
 struct address_space *process_current_space(void);

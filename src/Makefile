@@ -124,6 +124,10 @@ BRK_BOOT_TEST ?= 0
 CFLAGS += -DBRK_BOOT_TEST=$(BRK_BOOT_TEST)
 ABI_BOOT_TEST ?= 0
 CFLAGS += -DABI_BOOT_TEST=$(ABI_BOOT_TEST)
+KEXT_BOOT_TEST ?= 0
+CFLAGS += -DKEXT_BOOT_TEST=$(KEXT_BOOT_TEST)
+ZXE11_BOOT_TEST ?= 0
+CFLAGS += -DZXE11_BOOT_TEST=$(ZXE11_BOOT_TEST)
 CSH_BOOT_TEST ?= 0
 CFLAGS += -DCSH_BOOT_TEST=$(CSH_BOOT_TEST)
 PERSONALITY_SELFTEST ?= 0
@@ -198,6 +202,16 @@ $(BUILD)/abi-%.stamp:
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/abi-*.stamp
 	@touch $@
+KEXT_STAMP := $(BUILD)/kext-$(KEXT_BOOT_TEST).stamp
+$(BUILD)/kext-%.stamp:
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/kext-*.stamp
+	@touch $@
+ZXE11_STAMP := $(BUILD)/zxe11-$(ZXE11_BOOT_TEST).stamp
+$(BUILD)/zxe11-%.stamp:
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/zxe11-*.stamp
+	@touch $@
 CSH_STAMP := $(BUILD)/csh-$(CSH_BOOT_TEST).stamp
 $(BUILD)/csh-%.stamp:
 	@mkdir -p $(BUILD)
@@ -228,7 +242,7 @@ $(BUILD)/io287-%.stamp:
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/io287-*.stamp
 	@touch $@
-$(BUILD)/kernel/main.o: $(M0_STAMP) $(M5_STAMP) $(WLSTOCK_STAMP) $(FT_STAMP) $(GL_STAMP) $(VK_STAMP) $(FE_STAMP) $(POSIX_STAMP) $(NLIBC_STAMP) $(TOYBOX_STAMP) $(PANIC_STAMP) $(SPLASH_STAMP) $(BRK_STAMP) $(ABI_STAMP) $(CSH_STAMP) $(PERSONALITY_STAMP) $(FREEBSD_STAMP) $(IO287_STAMP)
+$(BUILD)/kernel/main.o: $(M0_STAMP) $(M5_STAMP) $(WLSTOCK_STAMP) $(FT_STAMP) $(GL_STAMP) $(VK_STAMP) $(FE_STAMP) $(POSIX_STAMP) $(NLIBC_STAMP) $(TOYBOX_STAMP) $(PANIC_STAMP) $(SPLASH_STAMP) $(BRK_STAMP) $(ABI_STAMP) $(KEXT_STAMP) $(ZXE11_STAMP) $(CSH_STAMP) $(PERSONALITY_STAMP) $(FREEBSD_STAMP) $(IO287_STAMP)
 # The self-test body is compiled out unless the flag is on, so the object
 # must follow the flag as well.
 $(BUILD)/kernel/personality/selftest.o: $(PERSONALITY_STAMP)
@@ -294,6 +308,7 @@ C_SRCS := kernel/main.c \
           kernel/fs/media.c \
           kernel/fs/block.c \
           kernel/fs/install.c \
+          kernel/fs/btrfs_install.c \
           kernel/lib/crc32.c \
           kernel/lib/fbcon.c \
           kernel/lib/fbdraw.c \
@@ -348,7 +363,10 @@ endif
 # IO/287 to C++; the kernel-side build keeps it freestanding (no exceptions,
 # RTTI, static guards or C++ runtime).
 ifeq ($(IO287),1)
-CXX_SRCS += kernel/io287/core.cpp kernel/io287/pci.cpp
+CXX_SRCS += kernel/io287/core.cpp kernel/io287/pci.cpp kernel/io287/abi.cpp
+# The kext loader registers drivers through IO/287, so it belongs to the same
+# build unit; the rule-9 clean core (IO287=0) has neither.
+C_SRCS += kernel/kext/loader.c
 endif
 ASM_SRCS := kernel/arch/x86_64/entry.S \
             kernel/arch/x86_64/gdt_flush.S \
@@ -374,7 +392,7 @@ $(HEADLESS_HEADER): FORCE
 
 FORCE:
 
-.PHONY: all clean run iso run-iso run-install run-bios run-install-bios run-disk tree-doc disk-doc version fonts host-test fsplus-test bash csh FORCE
+.PHONY: all clean run iso run-iso run-install run-bios run-install-bios run-disk tree-doc disk-doc version fonts host-test fsplus-test bash csh os5p-iso os5p-full-iso FORCE
 
 # The kernel is built for the ISO and the installer; Limine stays the only
 # boot manager (rules 8/31), and the installed ESP carries the kernel and
@@ -872,28 +890,41 @@ $(BUILD)/ext4fs.uelf: $(EXT4FS_SRCS) $(EXT4FS_HDRS) user/user.ld
 	$(CC) $(USER_CFLAGS) -Ifs/ext4 -Iapps/ext4fs -Iuser -Ikernel/include \
 	  $(USER_LDFLAGS) -o $@ $(EXT4FS_SRCS)
 
-# ---- Ring3 driver service -------------------------------------------
+# ---- OS_5P kexts (rule 50) ------------------------------------------
+# A kext payload is linked at its slot in the fixed window, so the loader
+# maps it as-is with no runtime relocation.  kext/selftest proves the path.
+KEXT_SELFTEST_DIR := $(BUILD)/kext/selftest.kext
+KEXT_SELFTEST_SRCS := kext/selftest/main.c
+KEXT_SELFTEST_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(KEXT_SELFTEST_SRCS))
+
+$(BUILD)/kext/selftest/main.o: kext/selftest/main.c kernel/include/io287.h \
+                               kernel/include/kext.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KEXT_SELFTEST_DIR)/payload: $(KEXT_SELFTEST_OBJS) kext/kext.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T kext/kext.ld -nostdlib -static \
+	  --build-id=none -o $@ $(KEXT_SELFTEST_OBJS)
+
+# ---- Ring3 drivers: one .udrv per driver (rule 60) -------------------
+# The old multi-driver /bin/drivers.udrv service is gone.  Each bundle links
+# exactly one driver source plus the shared runtime; the kernel gives each
+# its own channel and routes block/input/RTC requests by capability.
 DRV_BUILD := $(BUILD)/drv
 DRV_ADAFLAGS := -c -gnatp -gnat2022 -O2 -fpie -fno-stack-protector \
                 -mno-red-zone -mgeneral-regs-only \
                 -mno-sse -mno-sse2 -mno-mmx -mno-avx -Idrivers \
                 -I$(DRV_BUILD)/ada
-DRV_ADA_SRCS := drivers/ahci.adb drivers/ide.adb drivers/scsi.adb \
+DRV_ADA_SRCS := drivers/ahci.adb drivers/ide.adb \
                 drivers/pci.adb drivers/pcie.adb \
                 drivers/ps2.adb drivers/mouse.adb drivers/serial.adb \
                 drivers/xhci.adb drivers/usb_msc.adb
 DRV_ADA_OBJS := $(patsubst drivers/%.adb,$(DRV_BUILD)/ada/%.o,$(DRV_ADA_SRCS))
-DRV_C_SRCS := apps/drivers/main.c apps/drivers/glue.c apps/drivers/keyboard.c \
-              apps/drivers/rtc.c apps/drivers/usb_log.c \
-              apps/drivers/nvme.c apps/drivers/sdhci.c \
-              apps/drivers/e1000.c apps/drivers/hda.c \
-              apps/drivers/ehci.c apps/drivers/ohci.c \
-              apps/drivers/i2c_dw.c apps/drivers/spi_pch.c \
-              apps/drivers/thermal.c apps/drivers/virtio_gpu.c \
-              apps/drivers/ahci_log.c \
-              kernel/lib/printf.c user/userlib.c
-DRV_OBJS := $(patsubst %.c,$(DRV_BUILD)/%.o,$(DRV_C_SRCS)) $(DRV_ADA_OBJS)
-DRV_DEPS := $(DRV_OBJS:.o=.d)
+DRV_COMMON_SRCS := apps/drivers/common/runtime.c apps/drivers/glue.c \
+                   user/userlib.c kernel/lib/printf.c
+DRV_INCLUDES := -Iapps/drivers -Iuser -Ikernel/include
+DRV_PCI_ADA := $(DRV_BUILD)/ada/pci.o $(DRV_BUILD)/ada/pcie.o
 
 $(DRV_BUILD)/ada/%.o: drivers/%.adb
 	@mkdir -p $(dir $@)
@@ -902,29 +933,36 @@ $(DRV_BUILD)/ada/%.o: drivers/%.adb
 # usb_msc withs xhci, so its ALI file must exist before GNAT compiles it.
 $(DRV_BUILD)/ada/xhci.o: drivers/xhci.ads
 $(DRV_BUILD)/ada/usb_msc.o: $(DRV_BUILD)/ada/xhci.o drivers/usb_msc.ads
-$(DRV_BUILD)/ada/scsi.o: $(DRV_BUILD)/ada/ide.o drivers/ide.ads
 $(DRV_BUILD)/ada/pci.o: $(DRV_BUILD)/ada/pcie.o drivers/pcie.ads
 $(DRV_BUILD)/ada/ide.o: drivers/ide.ads
 
-$(DRV_BUILD)/%.o: %.c
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Iapps/drivers -Iuser -Ikernel/include -MMD -MP \
-	  -c $< -o $@
-
-$(BUILD)/drivers.uelf: $(DRV_OBJS) user/user.ld
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_LDFLAGS) -o $@ $(DRV_OBJS)
-
--include $(DRV_DEPS)
+# $(1) bundle name, $(2) extra C sources, $(3) Ada objects.
+define DRV_BUNDLE
+$(BUILD)/drv/$(1).uelf: apps/drivers/$(1)_main.c $(2) $(DRV_COMMON_SRCS) $(3) \
+                        user/user.ld
+	@mkdir -p $$(dir $$@)
+	$(CC) $(USER_CFLAGS) $(DRV_INCLUDES) $(USER_LDFLAGS) -o $$@ \
+	  apps/drivers/$(1)_main.c $(2) $(DRV_COMMON_SRCS) $(3)
+$(OUT)/$(1).zxe: $(BUILD)/drv/$(1).uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py $$< $$@
+$(OUT)/$(1).udrv/manifest: $(OUT)/$(1).zxe tools/udrv-pack.py
+	$(PYTHON) tools/udrv-pack.py --name $(1) --version 1 \
+	  $(OUT)/$(1).zxe $(OUT)/$(1).udrv
+$(RAMFS)/bin/drivers/$(1).udrv/manifest: $(OUT)/$(1).udrv/manifest
+	@mkdir -p $$(dir $$@)
+	cp $$< $$@
+$(RAMFS)/bin/drivers/$(1).udrv/executable: $(OUT)/$(1).udrv/manifest
+	@mkdir -p $$(dir $$@)
+	cp $(OUT)/$(1).udrv/executable $$@
+RAMFS_FILES += $(RAMFS)/bin/drivers/$(1).udrv/manifest \
+               $(RAMFS)/bin/drivers/$(1).udrv/executable
+endef
 
 # ---- initramfs -------------------------------------------------------
 RAMFS := $(BUILD)/initramfs
 RAMFS_FILES := $(RAMFS)/bin/init $(RAMFS)/bin/aqua $(RAMFS)/bin/bash \
                $(RAMFS)/bin/csh \
-               $(RAMFS)/bin/drivers.udrv/manifest \
-               $(RAMFS)/bin/drivers.udrv/executable \
-               $(RAMFS)/bin/ext4fs.udrv/manifest \
-               $(RAMFS)/bin/ext4fs.udrv/executable \
                $(RAMFS)/bin/display.udrv/manifest \
                $(RAMFS)/bin/display.udrv/executable \
                $(RAMFS)/bin/wayland $(RAMFS)/bin/wldemo \
@@ -935,6 +973,7 @@ RAMFS_FILES := $(RAMFS)/bin/init $(RAMFS)/bin/aqua $(RAMFS)/bin/bash \
                $(RAMFS)/boot/limine/BOOTX64.EFI \
                $(RAMFS)/boot/limine/limine-bios.sys \
                $(RAMFS)/boot/limine/limine-bios-hdd.bin \
+               $(RAMFS)/boot/limine/ROOT.BTRFS \
                $(RAMFS)/etc/motd $(RAMFS)/etc/version $(RAMFS)/etc/os-release \
 $(RAMFS)/etc/initrd-release $(RAMFS)/etc/issue $(RAMFS)/etc/issue.net \
 $(RAMFS)/etc/hostname $(RAMFS)/etc/machine-id $(RAMFS)/etc/machine-info \
@@ -953,6 +992,94 @@ $(RAMFS)/usr/share/zoneinfo/UTC $(RAMFS)/usr/share/zoneinfo/Asia/Shanghai \
                $(RAMFS)/data/NET_TEST.ZXE $(RAMFS)/data/M5_TEST.ZXE \
                $(RAMFS)/data/WLSTOCK.ZXE $(RAMFS)/data/FORKEXEC.ZXE \
                $(RAMFS)/data/POSIX_TEST.ZXE
+
+# One bundle per driver (rule 60).  The third argument is the Ada object set:
+# PCI-using drivers link pci/pcie, ps2 links ps2/mouse, serial links serial.
+$(eval $(call DRV_BUNDLE,serial,,$(DRV_BUILD)/ada/serial.o $(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,ps2,apps/drivers/keyboard.c,$(DRV_BUILD)/ada/ps2.o $(DRV_BUILD)/ada/mouse.o $(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,rtc,apps/drivers/rtc.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,ahci,apps/drivers/ahci_log.c,$(DRV_BUILD)/ada/ahci.o $(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,ide,,$(DRV_BUILD)/ada/ide.o $(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,nvme,apps/drivers/nvme.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,sdhci,apps/drivers/sdhci.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,usb_msc,apps/drivers/usb_log.c,$(DRV_BUILD)/ada/usb_msc.o $(DRV_BUILD)/ada/xhci.o $(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,virtio_scsi,apps/drivers/virtio_scsi.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,mpt_scsi,apps/drivers/mpt_scsi.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,e1000,apps/drivers/e1000.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,hda,apps/drivers/hda.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,ehci,apps/drivers/ehci.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,ohci,apps/drivers/ohci.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,i2c,apps/drivers/i2c_dw.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,spi,apps/drivers/spi_pch.c,$(DRV_PCI_ADA)))
+# The thermal sensor needs the I2C controller driver; it cannot be a standalone
+# one-driver bundle yet, so it is not shipped (rule 60).
+
+# ZXE v1.1 userland dynamic linker.  The kernel loads it as the interpreter
+# for every version-2 image; it is a normal ZXE with an entry and no imports.
+LDZXE_SRCS := user/ld-zxe/ld.c user/ld-zxe/ld_resolve.S user/userlib.c
+$(BUILD)/ld-zxe.uelf: $(LDZXE_SRCS) user/user.ld kernel/include/zxe_format.h
+	@mkdir -p $(BUILD)
+	$(CC) $(USER_CFLAGS) -Iuser -Ikernel/include $(USER_LDFLAGS) -o $@ \
+	  $(LDZXE_SRCS)
+$(OUT)/ld-zxe.zxe: $(BUILD)/ld-zxe.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py $< $@
+$(RAMFS)/lib/ld-zxe.zxe: $(OUT)/ld-zxe.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+RAMFS_FILES += $(RAMFS)/lib/ld-zxe.zxe
+
+# ZXE v1.1 smoke fixture: a version-2 program importing ztest_value from a
+# version-2 shared library with a soname.
+$(OUT)/ztestmain.zxe: $(BUILD)/ztestmain.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py --v11 $< $@
+$(OUT)/libztest.zxe: tools/zxe-fixture-lib.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-fixture-lib.py $@ --v11
+$(RAMFS)/lib/libztest.zxe: $(OUT)/libztest.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+$(RAMFS)/data/ZTEST11.ZXE: $(OUT)/ztestmain.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+RAMFS_FILES += $(RAMFS)/lib/libztest.zxe $(RAMFS)/data/ZTEST11.ZXE
+
+# ZXE v1.1 dlopen library and its smoke test.
+$(BUILD)/libzxe.uelf: user/lib/libzxe.c user/user.ld \
+                      kernel/include/zxe_format.h
+	@mkdir -p $(BUILD)
+	$(CC) $(USER_CFLAGS) -Iuser -Ikernel/include $(USER_LDFLAGS) -o $@ \
+	  user/lib/libzxe.c
+$(OUT)/libzxe.zxe: $(BUILD)/libzxe.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py --v11 --shared $< $@
+$(OUT)/zxe11_dl.zxe: $(BUILD)/zxe11_dl.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py --v11 $< $@
+$(RAMFS)/lib/libzxe.zxe: $(OUT)/libzxe.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+$(RAMFS)/data/ZTESTDL.ZXE: $(OUT)/zxe11_dl.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+RAMFS_FILES += $(RAMFS)/lib/libzxe.zxe $(RAMFS)/data/ZTESTDL.ZXE
+
+# OS_5P kext bundle (rule 50).  Rule 62 keeps extensions out of /boot, so
+# bundles live under /lib/kext.  The self-test kext ships only in test builds;
+# a production image autoloads whatever an administrator installs there.
+ifeq ($(KEXT_BOOT_TEST),1)
+$(RAMFS)/lib/kext/selftest.kext/payload: $(KEXT_SELFTEST_DIR)/payload
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(RAMFS)/lib/kext/selftest.kext/manifest: kext/selftest/manifest
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+RAMFS_FILES += $(RAMFS)/lib/kext/selftest.kext/manifest \
+               $(RAMFS)/lib/kext/selftest.kext/payload
+endif
 
 # PNG + text cursor theme.  The compositor loads this from
 # /usr/share/cursors/Aqua at startup and falls back to the built-in arrow
@@ -1033,34 +1160,9 @@ $(RAMFS)/bin/toybox: $(OUT)/toybox.zxe
 	cp $< $@
 
 # Rule 49: the Ring3 driver set is a .udrv bundle whose executable is a ZXE.
-DRIVER_BUNDLE := $(OUT)/drivers.udrv
-$(DRIVER_BUNDLE)/manifest: $(OUT)/drivers.zxe tools/udrv-pack.py
-	$(PYTHON) tools/udrv-pack.py --name drivers --version 1 \
-	  $(OUT)/drivers.zxe $(DRIVER_BUNDLE)
-
-$(RAMFS)/bin/drivers.udrv/manifest: $(DRIVER_BUNDLE)/manifest
-	@mkdir -p $(dir $@)
-	cp $< $@
-
-$(RAMFS)/bin/drivers.udrv/executable: $(DRIVER_BUNDLE)/manifest
-	@mkdir -p $(dir $@)
-	cp $(DRIVER_BUNDLE)/executable $@
-
-# The filesystem and display services are userland drivers too (rule 49):
-# they ship as .udrv bundles, not as bare ZXE files.
-EXT4FS_BUNDLE := $(OUT)/ext4fs.udrv
-$(EXT4FS_BUNDLE)/manifest: $(OUT)/ext4fs.zxe tools/udrv-pack.py
-	$(PYTHON) tools/udrv-pack.py --name ext4fs --version 1 \
-	  $(OUT)/ext4fs.zxe $(EXT4FS_BUNDLE)
-
-$(RAMFS)/bin/ext4fs.udrv/manifest: $(EXT4FS_BUNDLE)/manifest
-	@mkdir -p $(dir $@)
-	cp $< $@
-
-$(RAMFS)/bin/ext4fs.udrv/executable: $(EXT4FS_BUNDLE)/manifest
-	@mkdir -p $(dir $@)
-	cp $(EXT4FS_BUNDLE)/executable $@
-
+# The display service is a userland driver too (rule 49): it ships as a
+# .udrv bundle, not as a bare ZXE file.  Rule 45 retired the Ring3 ext4
+# service from the shipped image; btrfs is written by kernel/fs/btrfs_install.c.
 DISPLAY_BUNDLE := $(OUT)/display.udrv
 $(DISPLAY_BUNDLE)/manifest: $(OUT)/display.zxe tools/udrv-pack.py
 	$(PYTHON) tools/udrv-pack.py --name display --version 1 \
@@ -1091,6 +1193,19 @@ $(RAMFS)/boot/limine/limine-bios.sys: third_party/limine/bin/limine-bios.sys
 	cp $< $@
 
 $(RAMFS)/boot/limine/limine-bios-hdd.bin: $(BUILD)/limine-bios-hdd.bin
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# Fedora 45's mkfs.btrfs produces the ZHAOXUROOT seed image; the tool packs
+# its non-zero 4 KiB blocks and the installer grows the recorded device size.
+BTRFS_HOST_FILES := $(wildcard tools/btrfs-host/*) \
+                    $(wildcard tools/btrfs-host/include/*/*) \
+                    third_party/fedora/45/btrfs-progs/btrfs-progs-v7.1.tar.xz
+$(BUILD)/btrfs/root.blob: tools/btrfs-root.py $(BTRFS_HOST_FILES)
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/btrfs-root.py --out $@
+
+$(RAMFS)/boot/limine/ROOT.BTRFS: $(BUILD)/btrfs/root.blob
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -1241,12 +1356,14 @@ FHS_DIRS := $(RAMFS)/boot $(RAMFS)/dev $(RAMFS)/home $(RAMFS)/home/user \
 $(FHS_DIRS):
 	@mkdir -p $@
 
-$(OUT)/initramfs.tar: $(RAMFS_FILES) $(FHS_DIRS)
+$(OUT)/initramfs.tar: $(RAMFS_FILES) $(FHS_DIRS) $(KEXT_STAMP)
 	@mkdir -p $(OUT)
 	# Drop the retired shell and the pre-bundle driver copy from trees
-	# produced before they were replaced.
-	@rm -f $(RAMFS)/bin/8sh $(RAMFS)/bin/drivers \
-	  $(RAMFS)/bin/ext4fs $(RAMFS)/bin/display
+	# produced before they were replaced, and a stale kext bundle left by a
+	# previous KEXT_BOOT_TEST=1 build.
+	@rm -rf $(RAMFS)/bin/8sh $(RAMFS)/bin/drivers.udrv \
+	  $(RAMFS)/bin/ext4fs $(RAMFS)/bin/ext4fs.udrv $(RAMFS)/bin/display \
+	  $(if $(filter 1,$(KEXT_BOOT_TEST)),,$(RAMFS)/lib/kext)
 	$(TAR) $(TAR_FORMAT) $(TAR_OWNER) -cf $@ -C $(RAMFS) .
 
 # The BIOS stage 2 stages the whole kernel below the EBDA (448 KiB), and the
@@ -1407,7 +1524,7 @@ $(ISO_CMDLINE_STAMP):
 # Rule 8/31: Limine is the only boot manager.  The hybrid ISO uses Limine's
 # BIOS and UEFI El Torito images; the kernel is loaded through the Limine boot
 # protocol, with the flat image and desktop assets as Limine modules.
-$(ISO): $(OUT)/kernel.elf $(OUT)/initramfs.tar $(OUT)/drivers.zxe \
+$(ISO): $(OUT)/kernel.elf $(OUT)/initramfs.tar \
         $(FONT_FILES) $(WALLPAPER_RAW) $(LIMINE_BINS) $(LIMINE_CONF) \
         $(BUILD)/limine-host tools/iso-manifest.py $(ISO_CMDLINE_STAMP)
 	@rm -rf $(ISO_ROOT)
@@ -1434,7 +1551,11 @@ $(ISO): $(OUT)/kernel.elf $(OUT)/initramfs.tar $(OUT)/drivers.zxe \
 	cp $(OUT)/kernel.elf $(ISO_ROOT)/boot/limine/kernel.elf
 	cp $(OUT)/kernel.elf $(ISO_ROOT)/casper/kernel.elf
 	cp $(OUT)/initramfs.tar $(ISO_ROOT)/casper/initrd.img
-	cp $(OUT)/drivers.zxe $(ISO_ROOT)/casper/vga10h.kext
+	# Rules 60/61: a udrv is never renamed to .kext.  The Ring3 driver
+	# driver bundles are /bin/drivers/<name>.udrv inside the initramfs;
+	# casper/vga10h.kext
+	# is reserved for a real single-driver OS_5P kext and is not shipped
+	# until that kext exists.
 	cp initramfs/data/MiSans-Regular.ttf $(ISO_ROOT)/boot/limine/MiSans.ttf
 	cp $(WALLPAPER_RAW) $(ISO_ROOT)/boot/limine/WALL.RGB
 	$(MKSQUASHFS) $(BUILD)/initramfs $(ISO_ROOT)/casper/filesystem.squashfs \
@@ -1449,6 +1570,30 @@ $(ISO): $(OUT)/kernel.elf $(OUT)/initramfs.tar $(OUT)/drivers.zxe \
 	$(BUILD)/limine-host bios-install $@
 
 iso: $(ISO)
+
+# Combined OS_5P image: the FreeBSD personality object set is built inside the
+# FreeBSD 15.1 VM (tools/freebsd-vm.py), linked with the current core objects
+# by tools/freebsd-link.sh, and pulled back as out/os5p.elf
+# (tools/freebsd-recv.py).  The personality entry (port.c) is then really
+# linked: the BSD side registers block/display clients with IO/287, IO/287
+# matches the PCI nodes, and the image boots the Aqua desktop.  The default
+# image parks the personality after the bridge; bsd=full continues into
+# mi_startup (the FreeBSD VM machine port is the remaining gate there).
+os5p-iso:
+	@test -f $(OUT)/os5p.elf || { \
+	  echo "missing $(OUT)/os5p.elf"; \
+	  echo "build it in the FreeBSD VM: tools/freebsd-vm.py --link,"; \
+	  echo "then pull it back with tools/freebsd-recv.py"; exit 1; }
+	@cp $(OUT)/os5p.elf $(OUT)/kernel.elf
+	@rm -f $(ISO)
+	@$(MAKE) -o $(OUT)/kernel.elf iso ISO_CMDLINE=
+
+os5p-full-iso:
+	@test -f $(OUT)/os5p.elf || { \
+	  echo "missing $(OUT)/os5p.elf"; exit 1; }
+	@cp $(OUT)/os5p.elf $(OUT)/kernel.elf
+	@rm -f $(ISO)
+	@$(MAKE) -o $(OUT)/kernel.elf iso ISO_CMDLINE=bsd=full
 
 # Regenerate docs/PROJECT_TREE.md from the tree on disk.
 tree-doc:

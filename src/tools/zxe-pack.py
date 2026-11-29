@@ -11,7 +11,8 @@ import sys
 from pathlib import Path
 
 MAGIC = b"ZXE\x00"
-VERSION = 1
+VERSION_V1 = 1
+VERSION_V11 = 2
 MACHINE_X86_64 = 0x003E
 HEADER_SIZE = 128
 DIRECTORY_SIZE = 24
@@ -24,7 +25,7 @@ MAX_RELOCS = 65536
 MAX_STRINGS = 1024 * 1024
 PAGE = 4096
 
-TABLES = [
+TABLES_V1 = [
     (1, "segments", 48),
     (2, "dependencies", 16),
     (3, "imports", 16),
@@ -32,6 +33,14 @@ TABLES = [
     (5, "relocations", 24),
     (6, "strings", 1),
 ]
+TABLES_V11 = TABLES_V1 + [
+    (7, "soname", 1),
+    (8, "rpath", 1),
+    (9, "import_versions", 8),
+    (10, "export_versions", 8),
+    (11, "interp", 1),
+]
+DEFAULT_INTERP = "/lib/ld-zxe.zxe"
 
 RELOCATIONS = {"RELATIVE": 1, "64": 2, "GLOB_DAT": 3, "JUMP_SLOT": 4}
 ELF_RELOCATIONS = {1: "64", 6: "GLOB_DAT", 7: "JUMP_SLOT", 8: "RELATIVE"}
@@ -166,7 +175,8 @@ def parse_elf(data: bytes) -> tuple[int, list[dict], list[dict]]:
 def read_metadata(data: bytes, sections: list[dict]) -> dict[str, list]:
     """Parse the .zxe.* JSON metadata sections."""
     metadata: dict[str, list] = {}
-    for name in (".zxe.deps", ".zxe.imports", ".zxe.exports", ".zxe.relocs"):
+    for name in (".zxe.deps", ".zxe.imports", ".zxe.exports", ".zxe.relocs",
+                 ".zxe.soname", ".zxe.rpath", ".zxe.interp", ".zxe.versions"):
         matching = [section for section in sections if section["name"] == name]
         if len(matching) > 1:
             fail(f"duplicate ELF metadata section {name}")
@@ -182,7 +192,10 @@ def read_metadata(data: bytes, sections: list[dict]) -> dict[str, list]:
             parsed = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             fail(f"invalid JSON in {name}: {error}")
-        if not isinstance(parsed, list):
+        if name in (".zxe.soname", ".zxe.rpath", ".zxe.interp"):
+            if not isinstance(parsed, str):
+                fail(f"{name} must contain a JSON string")
+        elif not isinstance(parsed, list):
             fail(f"{name} must contain a JSON array")
         metadata[name] = parsed
     return metadata
@@ -213,11 +226,17 @@ class Strings:
 
 
 def main(argv: list[str]) -> int:
-    if not (len(argv) == 3 or (len(argv) == 4 and argv[3] == "--shared")):
-        fail("usage: zxe-pack.py input.elf output.zxe [--shared]")
+    flags = [item for item in argv[1:] if item.startswith("--")]
+    paths = [item for item in argv[1:] if not item.startswith("--")]
+    if len(paths) != 2 or any(
+            flag not in ("--shared", "--v11") for flag in flags):
+        fail("usage: zxe-pack.py input.elf output.zxe [--shared] [--v11]")
 
-    input_path, output_path = Path(argv[1]), Path(argv[2])
-    shared = "--shared" in argv[1:]
+    input_path, output_path = Path(paths[0]), Path(paths[1])
+    shared = "--shared" in flags
+    v11 = "--v11" in flags
+    tables_spec = TABLES_V11 if v11 else TABLES_V1
+    version = VERSION_V11 if v11 else VERSION_V1
     if not input_path.is_file():
         fail(f"missing input file: {input_path}")
 
@@ -391,6 +410,77 @@ def main(argv: list[str]) -> int:
         )
     export_table = b"".join(export_rows)
 
+    # ZXE v1.1 tables: soname, rpath, interpreter and per-symbol minor
+    # versions.  A v1 pack ignores all of them.
+    soname_table = b""
+    rpath_table = b""
+    interp_table = b""
+    import_version_table = b""
+    export_version_table = b""
+    import_version_count = 0
+    export_version_count = 0
+    if v11:
+        def string_table(value, limit, what):
+            if not isinstance(value, str):
+                fail(f"{what} must be a string")
+            encoded = value.encode("utf-8")
+            if len(encoded) >= limit or b"\x00" in encoded:
+                fail(f"{what} is empty or too long")
+            return encoded + b"\x00"
+
+        soname = metadata.get(".zxe.soname", "")
+        rpath = metadata.get(".zxe.rpath", "")
+        interp = metadata.get(".zxe.interp", DEFAULT_INTERP)
+        if soname:
+            if "/" in soname or len(soname) > 255:
+                fail("soname must be a plain library name")
+        if interp and not interp.startswith("/"):
+            fail("interp must be an absolute path")
+        for entry in rpath.split(":") if rpath else []:
+            if not entry.startswith("/"):
+                fail("every rpath entry must be absolute")
+        soname_table = string_table(soname, 256, "soname") if soname else b""
+        rpath_table = string_table(rpath, 1024, "rpath") if rpath else b""
+        interp_table = string_table(interp, 512, "interp")
+
+        import_names = {}
+        for index, item in enumerate(imports):
+            name = item["name"]
+            if name in import_names:
+                fail(f"duplicate import name for versions: {name}")
+            import_names[name] = index
+        export_names = {}
+        for index, item in enumerate(export_specs):
+            name = item["name"]
+            if name in export_names:
+                fail(f"duplicate export name for versions: {name}")
+            export_names[name] = index
+
+        import_versions = []
+        export_versions = []
+        for item in metadata.get(".zxe.versions", []):
+            if not isinstance(item, dict):
+                fail("version row must be an object")
+            kind = item.get("kind")
+            symbol = item.get("symbol")
+            minor = int(item.get("minor", 0))
+            if not 0 <= minor < (1 << 32):
+                fail("version minor out of range")
+            if kind == "import" and symbol in import_names:
+                import_versions.append((import_names[symbol], minor))
+            elif kind == "export" and symbol in export_names:
+                export_versions.append((export_names[symbol], minor))
+            else:
+                fail(f"version row names an unknown {kind} symbol: {symbol}")
+        import_versions.sort()
+        export_versions.sort()
+        import_version_table = b"".join(
+            struct.pack("<II", index, minor) for index, minor in import_versions)
+        export_version_table = b"".join(
+            struct.pack("<II", index, minor) for index, minor in export_versions)
+        import_version_count = len(import_versions)
+        export_version_count = len(export_versions)
+
     relocation_rows = []
     for item in reloc_specs:
         if not isinstance(item, dict):
@@ -442,10 +532,15 @@ def main(argv: list[str]) -> int:
     ]
     counts = [len(segments), len(dependencies), len(imports),
               len(export_specs), len(reloc_specs), len(strings.data)]
+    if v11:
+        table_blobs += [soname_table, rpath_table, import_version_table,
+                        export_version_table, interp_table]
+        counts += [len(soname_table), len(rpath_table), import_version_count,
+                   export_version_count, len(interp_table)]
 
     directory = bytearray()
-    cursor = HEADER_SIZE + DIRECTORY_SIZE * len(TABLES)
-    for kind, _name, entry_size in TABLES:
+    cursor = HEADER_SIZE + DIRECTORY_SIZE * len(tables_spec)
+    for kind, _name, entry_size in tables_spec:
         cursor = align8(cursor)
         directory += struct.pack("<IIQII", kind, 1, cursor,
                                  counts[kind - 1], entry_size)
@@ -472,8 +567,8 @@ def main(argv: list[str]) -> int:
 
     out = bytearray()
     out += MAGIC
-    out += struct.pack("<6H", VERSION, MACHINE_X86_64, HEADER_SIZE,
-                       1 if shared else 0, DIRECTORY_SIZE, len(TABLES))
+    out += struct.pack("<6H", version, MACHINE_X86_64, HEADER_SIZE,
+                       1 if shared else 0, DIRECTORY_SIZE, len(tables_spec))
     out += struct.pack("<4Q", file_size, 0 if shared else entry,
                        image_size, HEADER_SIZE)
     out += hashlib.sha256(data).digest()[:16]
@@ -483,7 +578,7 @@ def main(argv: list[str]) -> int:
         fail("internal header size mismatch")
 
     out += directory
-    for index, (_kind, _name, _entry_size) in enumerate(TABLES):
+    for index, (_kind, _name, _entry_size) in enumerate(tables_spec):
         (target,) = struct.unpack_from(
             "<Q", bytes(directory), index * DIRECTORY_SIZE + 8)
         out += b"\x00" * (target - len(out))
@@ -497,9 +592,10 @@ def main(argv: list[str]) -> int:
         fail(f"internal output size mismatch ({len(out)} != {file_size})")
 
     output_path.write_bytes(bytes(out))
-    print(f"zxe: v1 {len(segments)} segments, {len(dependencies)} deps, "
-          f"{len(imports)} imports, {len(export_specs)} exports, "
-          f"{len(reloc_specs)} relocs, {file_size} bytes -> {output_path}")
+    print(f"zxe: v{'1.1' if v11 else '1'} {len(segments)} segments, "
+          f"{len(dependencies)} deps, {len(imports)} imports, "
+          f"{len(export_specs)} exports, {len(reloc_specs)} relocs, "
+          f"{file_size} bytes -> {output_path}")
     return 0
 
 

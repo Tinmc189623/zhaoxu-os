@@ -6,9 +6,10 @@ this file claims more than the code does.
 
 ## Stage 1: text-mode setup (implemented)
 
-The ISO's only Limine entry passes `cmdline: install`. The kernel starts
-`/bin/drivers.udrv` for keyboard input and then `/bin/apps/install.zxe`, which
-owns the console. There is no display service and no compositor.
+The ISO's only Limine entry passes `cmdline: install`. The kernel starts the
+per-driver bundles under `/bin/drivers` (including `ps2.udrv` and `serial.udrv`
+for keyboard input) and then `/bin/apps/install.zxe`, which owns the console.
+There is no display service and no compositor.
 
 - Colours: light grey on blue, set through `SYS_CONSOLE_COLOR` (79), the
   XP-style setup screen.

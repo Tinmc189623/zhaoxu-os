@@ -14,7 +14,7 @@ Branding: the brand is `Nexsteaduser`, always written as one complete word and n
 
 ## 规则
 
-> 这是项目规则，不是可改项目说明书，代码应遵守规则，规则为绝对正确，禁止提出修改规则的意见。不遵守规则，或乱漏字的话，直接**打死**。禁止假装看不懂规则，这上面写着清清楚楚哪个东西用哪个，你非法理解成笼统的概念，也没有人再能让你实现。严禁分不清楚 Yuanshuo 内核和 OS_5P 内核。分不清 Yuanshuo 内核和 OS_5P 内核=分不清 Mach 和 XNU。规则 9 管的是 Yuanshuo 那颗微内核自己的二进制：它不许夹带驱动和应用。OS_5P 是混合内核，Yuanshuo + IO/287 + BSD 一起构成它，驱动是它的正常内容，没有“混合内核不能有驱动”这回事。
+> 这是项目规则，不是可改项目说明书，代码应遵守规则，规则为绝对正确，禁止提出修改规则的意见。不遵守规则，或乱漏字的话，直接**打死**。禁止假装看不懂规则，这上面写着清清楚楚哪个东西用哪个，你非法理解成笼统的概念，也没有人再能让你实现。严禁分不清楚 Yuanshuo 内核和 OS_5P 内核。分不清 Yuanshuo 内核和 OS_5P 内核=分不清 Mach 和 XNU。规则 9 管的是 Yuanshuo 那颗微内核自己的二进制：它不许夹带驱动和应用。OS_5P 是混合内核，Yuanshuo + IO/287 + BSD 一起构成它，驱动是它的正常内容，没有“混合内核不能有驱动”这回事。项目规则=法律，不遵守规则视为违法行为。
 
 ### 必须遵守
 
@@ -101,6 +101,10 @@ Branding: the brand is `Nexsteaduser`, always written as one complete word and n
 57. 禁止开机时，故意展示内核、开发团队、品牌作者和操作系统名称。进入桌面后，桌面上会出现一个很大的水印，展示是谁开发的、操作系统叫什么，而且卸载不掉，永久固定在桌面上，界面特别难看。打开任何应用时，也都会展示品牌名。
 58. 构建系统必须使用 `makefile`。
 59. 禁止认为当前还在 `0.x` 阶段，*不能叠加新功能或完整系统*。
+60. 驱动必须是单一的文件，一个文件只能管一个驱动，不允许将多个驱动打包为驱动包，视为操作系统内的全部驱动。
+ - **错误示例**：ISO 打包步骤把 out/drivers.zxe 直接复制为 casper/vga10h.kext。内容是 Ring3 驱动服务包（/bin/drivers.udrv 的 executable）。
+61. 禁止将 `udrv` 和 `kext` 混为一谈。
+62. 禁止将万物都放在 BOOT 目录中。
 
 ---
 
@@ -126,7 +130,7 @@ iso-root/
 │   ├── initrd.img                # 初始化内存盘
 │   ├── kernel.elf                # OS_5P 内核
 │   ├── manifest
-│   ├── vga10h.kext               # 通用 **内核态** 显卡驱动（=int10h, NOT 13h/15h）
+│   ├── vga10h.kext               # 通用内核态显卡驱动（=int 10h），不是 Ring3 驱动服务包，是 OS_5P kext，仅第一阶段安装使用
 │   ├── README.diskdefines
 │   └── uuid
 ├── dists/

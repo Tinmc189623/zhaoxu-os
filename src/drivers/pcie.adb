@@ -125,7 +125,7 @@ package body Pcie is
          Console (Msg_Rsdp'Address);
          return;
       end if;
-      if Sig (Rsdp) /= 16#20525344# then --  "RSD "
+      if Sig (Rsdp) /= 16#20445352# then --  "RSD " little endian
          Console (Msg_Rsdp'Address);
          return;
       end if;

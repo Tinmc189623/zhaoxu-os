@@ -1,0 +1,5 @@
+name=selftest
+version=1
+abi=OS5P-KEXT-1
+slot=0
+entry=kext_main

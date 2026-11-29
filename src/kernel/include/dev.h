@@ -7,6 +7,15 @@ struct rtc_time;
 
 #define DEV_MAGIC 0x5A4F5344u          /* "ZOSD" */
 
+/* What one driver bundle provides.  Each .udrv is one driver (rule 60), so
+ * these bits tell the kernel which channel serves block I/O, input, RTC or
+ * the thermal sensor. */
+#define DEV_CAP_BLOCK  0x0001u
+#define DEV_CAP_INPUT  0x0002u
+#define DEV_CAP_RTC    0x0004u
+#define DEV_CAP_SENSOR 0x0008u
+#define DEV_CAP_LOG    0x0010u
+
 enum dev_state {
     DEV_STATE_IDLE = 0,
     DEV_STATE_REQUEST = 1,
@@ -49,6 +58,10 @@ struct dev_header {
     u32 ports_ext[8];
     u64 sectors_ext[8];
     char models_ext[8][41];
+    /* One channel per driver bundle.  The kernel pre-fills caps so the
+     * driver knows what to advertise; the driver writes its own name. */
+    u32 caps;
+    char driver[24];
 };
 
 struct dev_input {

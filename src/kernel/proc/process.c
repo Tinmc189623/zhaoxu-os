@@ -285,6 +285,28 @@ static int path_is_bundle(const char *name, const char *bundle)
            strcmp(name + length, "/executable") == 0;
 }
 
+/* Rule 60: each driver is its own bundle under /bin/drivers/.  Every one of
+ * them needs the identity map and the MMIO capability, not only a single
+ * service binary. */
+static int path_is_driver_bundle(const char *name)
+{
+    static const char prefix[] = "/bin/drivers/";
+    usize prefix_length = sizeof(prefix) - 1;
+    usize length;
+    const char *rest;
+
+    if (!name || strncmp(name, prefix, prefix_length) != 0)
+        return 0;
+    rest = name + prefix_length;
+    length = strlen(rest);
+    if (length > 5 && strcmp(rest + length - 5, ".udrv") == 0)
+        return 1;
+    if (length > 16 &&
+        strcmp(rest + length - 16, ".udrv/executable") == 0)
+        return 1;
+    return 0;
+}
+
 static u64 spawn_image(const u8 *image, u64 image_size, const char *name,
                        int argc, char **argv)
 {
@@ -302,18 +324,21 @@ static u64 spawn_image(const u8 *image, u64 image_size, const char *name,
      * must not end up able to drive the raw disk.  Kernel boot spawns
      * (dev_start, fs_service_start) run without a current process. */
     int trusted = (parent == NULL) && name &&
-                  (path_is_bundle(name, "/bin/drivers.udrv") ||
-                   path_is_bundle(name, "/bin/ext4fs.udrv") ||
+                  (path_is_driver_bundle(name) ||
                    path_is_bundle(name, "/bin/display.udrv"));
     process->space = vmm_space_create(trusted);
     if (!process->space) {
         process_fail(process);
         return 0;
     }
-    process->block_cap = (parent == NULL) && name &&
-                         path_is_bundle(name, "/bin/ext4fs.udrv");
+    /* Rule 45 retired the ext4 service; no process is granted the raw block
+     * capability.  Block I/O goes through the per-driver dev channels. */
+    process->block_cap = 0;
     process->display_cap = (parent == NULL) && name &&
                            path_is_bundle(name, "/bin/display.udrv");
+    /* PCI BARs on a large guest sit above the 4 GiB identity window. */
+    process->mmio_cap = (parent == NULL) && name &&
+                        path_is_driver_bundle(name);
 
     const char *default_argv[1] = { name ? name : "<memory>" };
     const char **stack_argv = (argc > 0) ? (const char **)argv : default_argv;
@@ -328,10 +353,9 @@ static u64 spawn_image(const u8 *image, u64 image_size, const char *name,
         return 0;
     }
 
-    int affinity = (name && (path_is_bundle(name, "/bin/drivers.udrv") ||
-                             path_is_bundle(name, "/bin/display.udrv")))
-                       ? 0
-                       : -1;
+    /* The KMS service stays on CPU 0; per-driver bundles are independent and
+     * must not all pile onto one CPU. */
+    int affinity = (name && path_is_bundle(name, "/bin/display.udrv")) ? 0 : -1;
     struct thread *thread = kthread_create_ctx(
         name ? name : "user", process_entry, process, affinity,
         process->space->cr3, process->space, process);

@@ -1,37 +1,62 @@
 # M2 machine port: from handshake to mountroot
 
-Status 2026-11-26: the combined OS_5P image boots under Limine and runs
-FreeBSD-compiled code (`port.c`) inside OS_5P; the handshake markers are
-`[bsd ] handing off to the FreeBSD personality`, `OS_5P: FreeBSD personality
-executing`, `OS_5P: console table bound`.  The next gate is FreeBSD's
-`mi_startup()` and the root mount, after which `vfs.c` registers through the
-`vfs_mounted` event and the namespace belongs to the vnode layer.
+Status 2026-11-28 (0.8.1, IO/287 0.8.2): the personality port entry is linked
+into the combined OS_5P image and runs.  The service table is ABI v8, so the
+BSD side sees open/close, waitForService, the registry planes and kext driver
+registration.  At the hand-off it registers block/display/network/serial/input
+clients with IO/287, matches the PCI nodes, opens every matched service, and
+`io287_newbus.c` (compiled and linked from the FreeBSD VM) materialises the
+tree as `device_t` children under `io287bus0` when newbus reaches
+`SI_SUB_CONFIGURE`.  Serial proof: `BSDBRG register
+block/display/network/serial/input`, `BSDDEV pci0:1.0 ...`,
+`BSDDEV pci0:31.2 ...`, `BSDBRG attached N node(s)`, `OS5P bridge parked,
+core resumes`.  The default image parks the personality and Aqua starts;
+`bsd=full` continues into `mi_startup()`.
+
+The combined image is relinked with 100 renamed core objects (`LINK=0`); the
+core half now includes the OS_5P kext loader (`kernel/kext/loader.c`) so a
+kext can register its driver families with IO/287 through ABI v8.
+
+`mi_startup()` now runs the sysinit table through `SI_SUB_TUNABLES` and
+`SI_SUB_COPYRIGHT`; the trace hook prints `BSDSYS <id>` per entry.  The next
+gate is `SI_SUB_VM`: the port still lacks FreeBSD's pmap bootstrap and VM
+page arrays, so `vm_mem_init()`/`vm_page_startup()` fault.  After that gate:
+`SI_SUB_KMEM`, `SI_SUB_DEVICES`/`SI_SUB_CONFIGURE` (newbus), then the root
+mount and the `vfs_mounted` hand-off to the vnode layer.
 
 ## What the port owns today
 
-- `kernel/personality/freebsd/boot.c` fills the v4 service table, proves the
+- `kernel/personality/freebsd/boot.c` fills the v6 service table, proves the
   pmap window and calls the port entry.
-- `port.c` validates the table, stores it for the VFS provider, and writes
-  through the core console.
+- `port.c` validates the table, registers the IO/287 device bridge, fabricates
+  thread0/proc0 and (with `bsd=full`) calls `mi_startup()`.
+- `io287_bridge.c` registers the personality's block/display drivers with
+  IO/287 and creates/drives the matched device entries before any FreeBSD
+  subsystem starts.
 - `vfs.c` implements `zx_vfs_provider` with `kern_*` helpers and compiles in
   the guest (`tools/freebsd-vfs-check.sh`, `VFS_CC=0`).
 - `tools/freebsd-link.sh` links the FreeBSD object set with the core objects;
-  `tools/os5p-boot-test.sh` boots the result headless.
+  `tools/freebsd-core-sync.sh` uploads the current core objects and compiles
+  `port.c`/`vfs.c`/`io287_bridge.c`; `make os5p-iso` packages the result.
 
-## Why mi_startup is not called yet
+## Why mi_startup stops at SI_SUB_VM
 
 FreeBSD's `mi_startup()` runs the sysinit table and later the init kthread
-calls `vfs_mountroot()`.  Both need machine state that the native amd64 boot
-establishes in `hammer_time()`:
+calls `vfs_mountroot()`.  The early table now executes through
+`SI_SUB_TUNABLES` and `SI_SUB_COPYRIGHT`.  The next cluster needs machine
+state that the native amd64 boot establishes in `hammer_time()`:
 
-1. `thread0`/`proc0` exist and `PCPU_SET(curthread, &thread0)` is set
-   (`sys/amd64/amd64/machdep.c:1205`); `proc0_init` runs at `SI_SUB_INTRINSIC`.
-2. FreeBSD's pmap is bootstrapped; our `pmap_glue.c` only records the service
-   table, it does not provide `pmap_bootstrap`.
+1. FreeBSD's pmap is bootstrapped; our `pmap_glue.c` only records the service
+   table, it does not provide `pmap_bootstrap`.  `vm_mem_init()` enters
+   `vm_page_startup()` with no `virtual_avail`/`phys_avail`/page arrays.
+2. `SI_SUB_KMEM`/`SI_SUB_DEVICES` then need a working `kmem`/`malloc` for
+   newbus, cdev and devfs.
 3. Mutexes, the message buffer and the console list are initialised; `printf`
-   and `cnadd` are used by early sysinits.
+   and `cnadd` are used by early sysinits (the direct-COM1 `OS5P`/`BSDSYS`
+   markers exist because the core log ring is not drained yet).
 
-Calling `mi_startup()` before these exist faults inside the first sysinit.
+Calling the full `mi_startup()` before these exist faults at `SI_SUB_VM`; the
+default image therefore parks after the IO/287 bridge and returns to the core.
 
 ## Slices
 

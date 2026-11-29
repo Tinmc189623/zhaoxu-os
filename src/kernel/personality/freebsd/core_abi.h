@@ -22,8 +22,10 @@ typedef u32 zx_u32;
 typedef u64 zx_u64;
 #endif
 
-#define ZX_CORE_SERVICES_VERSION 4
+#define ZX_CORE_SERVICES_VERSION 8
 #define ZX_IDENTITY_LIMIT (64ULL * 1024ULL * 1024ULL * 1024ULL)
+#define ZX_IO287_NONE 0xFFFFFFFFu
+#define ZX_IO287_MAX_BARS 6
 
 typedef int (*zx_trap_fn)(void *frame, void *ctx);
 typedef void (*zx_timer_fn)(void *ctx);
@@ -46,6 +48,81 @@ struct zx_vfs_provider {
     int (*mkdir)(const char *path);
     int (*rmdir)(const char *path);
     int (*rename)(const char *from, const char *to);
+};
+
+/* IO/287 device view for the BSD personality.  Rule 51 keeps hardware
+ * ownership in IO/287; the personality reads this table to create newbus
+ * children (BARs, IRQ, IDs) instead of probing PCI itself. */
+struct zx_io287_resource {
+    zx_u64 base;
+    zx_u64 size;
+    zx_u32 flags;
+    zx_u32 reserved;
+};
+
+struct zx_io287_info {
+    zx_u32 id;
+    zx_u32 parent;
+    zx_u32 bus_kind;
+    zx_u32 class_id;
+    zx_u32 state;
+    zx_u32 vendor;
+    zx_u32 device;
+    zx_u32 class_code;
+    zx_u32 revision;
+    zx_u32 prog_if;
+    zx_u32 subsystem_vendor;
+    zx_u32 subsystem_device;
+    zx_u32 bar_count;
+    zx_u32 irq_line;
+    zx_u32 irq_pin;
+    zx_u32 msi;
+    zx_u32 msix;
+    char name[32];
+    char compatible[48];
+    struct zx_io287_resource bars[ZX_IO287_MAX_BARS];
+};
+
+/* A BSD-side driver attaches to IO/287 nodes through these callbacks; the
+ * framework matches the client's class filter and calls start()/stop() with
+ * the node id.  This is the IOKit provider/client shape without newbus. */
+typedef int (*zx_io287_start_fn)(zx_u32 id, void *context);
+typedef void (*zx_io287_stop_fn)(zx_u32 id, void *context);
+
+struct zx_io287_ops {
+    zx_u32 (*count)(void);
+    int (*info)(zx_u32 index, struct zx_io287_info *out);
+    int (*get_u64)(zx_u32 index, const char *name, zx_u64 *value);
+    int (*get_text)(zx_u32 index, const char *name, char *out,
+                    zx_u32 capacity);
+    zx_u32 (*find_service)(const char *service);
+    zx_u32 (*first_of_class)(zx_u32 class_id);
+    int (*set_power_state)(zx_u32 index, zx_u32 state);
+    /* Register a personality-side driver for one class family (0 = any). */
+    int (*register_client)(const char *name, zx_u32 class_id,
+                           zx_io287_start_fn start, zx_io287_stop_fn stop,
+                           void *context);
+    /* Run matching now; returns the number of devices started. */
+    int (*probe)(void);
+
+    /* v7: IOKit-style client lifetime and registry traversal.  Plane 0 is
+     * the device tree, plane 1 the started-service view. */
+    int (*open)(zx_u32 index, zx_u32 type);
+    int (*close)(zx_u32 index, zx_u32 type);
+    zx_u32 (*wait_for_service)(const char *service, zx_u32 timeout_ms);
+    zx_u32 (*plane_root)(zx_u32 plane);
+    zx_u32 (*first_child)(zx_u32 index, zx_u32 plane);
+    zx_u32 (*next_sibling)(zx_u32 index, zx_u32 plane);
+    zx_u32 (*parent)(zx_u32 index);
+    zx_u32 (*open_count)(zx_u32 index);
+
+    /* v8: kext driver registration.  The argument is a const struct
+     * io287_driver * from io287.h; it is opaque here so this header stays
+     * free of the C++ framework's private tree.  Force unregistration stops
+     * every device the driver owns before retiring it, which is what an
+     * unloaded kext needs. */
+    int (*register_driver)(const void *driver);
+    int (*unregister_driver)(const void *driver, zx_u32 force);
 };
 
 struct zx_core_services {
@@ -78,6 +155,17 @@ struct zx_core_services {
     /* BSD VFS takeover (rule 51).  Passing NULL hands the path operations
      * back to the core provider. */
     int (*vfs_register)(const struct zx_vfs_provider *provider);
+
+    /* IO/287 device tree: the personality's newbus bridge enumerates these
+     * nodes and never touches PCI configuration space itself. */
+    const struct zx_io287_ops *io287;
+
+    /* Non-zero when the cmdline asked for the full FreeBSD mi_startup()
+     * (bsd=full).  Without it the port runs the IO/287 device bridge and
+     * hands the CPU back so the core desktop can start; the FreeBSD VM is
+     * still the remaining machine-port gate. */
+    zx_u32 bsd_full;
+    zx_u32 reserved1;
 };
 
 #endif

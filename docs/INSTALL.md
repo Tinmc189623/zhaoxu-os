@@ -1,6 +1,6 @@
 # Zhaoxu OS Installation Guide
 
-Applies to Zhaoxu OS 0.7.1 "Yuanshuo", kernel Yuanshuo 0.7.1. The installation medium is one ISO that boots under UEFI and Legacy BIOS. After installation the target disk holds a FAT32 ESP and an ext4 root volume; the GPT layout also carries a BIOS boot partition, and the kernel lives in ext4.
+Applies to Zhaoxu OS 0.8.1 "Cedar", OS_5P kernel 0.8.1. The installation medium is one ISO that boots under UEFI and Legacy BIOS. After installation the target disk holds a FAT32 ESP and a btrfs root volume; the GPT layout also carries a BIOS boot partition, and the kernel lives on the ESP.
 
 This document covers three paths: physical hardware, virtual machines, and graphics-free environments. Before you start, read "Check before installing"; its limits decide whether a given machine can install at all.
 
@@ -30,20 +30,20 @@ A few points need stating up front:
 
 ### The target disk is overwritten entirely
 
-The installer chooses the whole disk, never a partition. It scans every AHCI disk, keeps only disks that are blank or already carry a Zhaoxu layout, and rewrites from LBA 0: MBR/GPT, stage1/stage2, ESP, and ext4 root are all rebuilt. **You must confirm once in the GUI before anything is written.**
+The installer chooses the whole disk, never a partition. It scans AHCI, IDE, NVMe, SD/MMC, USB mass-storage, virtio-scsi and LSI Fusion-MPT (VMware lsilogic, QEMU mptsas1068) disks and offers every readable disk with room for the layout, except the live installation medium itself and Zhaoxu data volumes. A disk that already carries a partition table or another filesystem is still offered, marked as existing data, and the format warning says it will be erased. It rewrites from LBA 0: MBR/GPT, stage1/stage2, ESP, and btrfs root are all rebuilt. **You must confirm once before anything is written.**
 
 This means:
 
 - Existing Windows, Linux, and data partitions on the target disk disappear with it.
 - The window lists up to four targets. It preselects the first one; click another row to switch. If more than four qualify, disconnect the extra disks so the list is unambiguous.
-- Target detection looks only at the first sector, not at filesystem contents. Blank disks, disks whose boot sector carries Limine's `EB 3C 90` + `LIMINE` signature, and MBR disks whose first partition starts at LBA 2048 with type 0xEF/0x0C/0x0E all become `target` candidates. Some Linux or Windows disks also carry Limine, so confirm the disk is truly expendable; if unsure, unplug it.
+- Target detection reads the first sector and the ISO volume descriptor. Blank disks and disks whose boot sector carries Limine's `EB 3C 90` + `LIMINE` signature become `target` candidates. Any other readable disk with a partition table becomes a `foreign` candidate: it is just as installable, but the list marks it `(existing data)` and the confirmation screen spells out the erasure. A USB stick written with this ISO carries the `ZHAOXU_OS` ISO9660 label and is recognized as `media`, never as a target. Some Linux or Windows disks also carry Limine, so confirm the disk is truly expendable; if unsure, unplug it.
 - A disk that already holds Zhaoxu OS is recognized as a reinstall target; reinstalling wipes the old system just the same.
 
 ### How large the target disk must be
 
-The recognition threshold is 2048 + 70000 + 65536 512-byte sectors (ESP minimum plus the 32 MiB ext4 minimum), about 68 MiB. Smaller disks never appear in the `target` role.
+The recognition threshold is 2048 + 70000 + 262144 512-byte sectors (ESP minimum plus the 128 MiB btrfs seed minimum), about 163 MiB. Smaller disks never appear in the `target` role.
 
-In practice start at 256 MiB, matching `out/target.img` used by QEMU regression. 1 GiB or more gives room to spare. The ESP is at most 64 MiB, everything else goes to the ext4 root, and fonts plus wallpaper take about 11 MiB.
+In practice start at 256 MiB, matching `out/target.img` used by QEMU regression. 1 GiB or more gives room to spare. The ESP is at most 64 MiB, everything else goes to the btrfs root, and fonts plus wallpaper take about 11 MiB.
 
 ---
 
@@ -135,7 +135,6 @@ The serial log for the UEFI path looks roughly like this:
 
 ```text
 limine: Loading executable `boot():/casper/kernel.elf`...
-limine: Loading module `boot():/casper/vga10h.kext`...
 limine: Loading module `boot():/boot/limine/MiSans.ttf`...
 limine: Loading module `boot():/boot/limine/WALL.RGB`...
 [boot] higher-half kernel at 0xffffffff80000000 ...
@@ -151,15 +150,17 @@ the same kernel path as UEFI.
 ```
 
 The only Limine entry, `Install`, passes `cmdline: install`. The kernel shows
-the boot animation, then starts the Ring3 driver service for keyboard input
+the boot animation, then starts the per-driver Ring3 bundles for keyboard input
 and the text installer on a framebuffer console (80x25, VGA blue): the medium
 behaves like a setup disc, not a live desktop you have to explore for an
 installer. No compositor or desktop service runs, and kernel diagnostics do
 not overwrite the setup screen (they still go to the log ring and serial).
 
-The installer scans disks, offers a blank or previous Zhaoxu target, confirms
-once, writes the MBR or GPT layout, formats the ESP and the ext4 root through
-`/bin/ext4fs`, and reboots from the done screen through `SYS_REBOOT`.
+The installer scans disks, offers every readable disk with room for the layout
+(a foreign disk is marked as existing data), confirms once, writes the MBR or
+GPT layout, formats the ESP and expands the embedded Fedora 45 btrfs
+seed onto the root partition, and
+reboots from the done screen through `SYS_REBOOT`.
 
 When booting from the ISO with a blank target disk, the window appears automatically. With a `ZHAOXUDATA` data disk already mounted it does not; click "File" in the menu bar to force the installer open. If the window does not appear, don't blame the installer yet; check target disk detection in section 9.
 
@@ -181,10 +182,11 @@ The installer uses the same role rules internally and lists only eligible target
 
 Role meanings:
 
-- `target`: a blank disk, a disk carrying Limine's boot sector (`EB 3C 90` + `LIMINE`), or a layout whose first partition starts at LBA 2048 with type 0xEF/0x0C/0x0E. Eligible for installation.
-- `media`: an ESP labeled `ZHAOXUEFI`. The installer never selects it.
+- `target`: a blank disk or a previous Zhaoxu layout (Limine's `EB 3C 90` + `LIMINE` boot sector, or a first partition at LBA 2048 with type 0xEF/0x0C/0x0E). Eligible for installation.
+- `foreign`: a readable disk that carries another partition table or filesystem. Eligible, listed with `(existing data)`, and the confirmation screen warns that everything on it is erased.
+- `media`: the installation medium itself — an ESP labeled `ZHAOXUEFI`, or a USB stick whose ISO9660 volume label is `ZHAOXU_OS`. The installer never selects it.
 - `data`: a data disk labeled `ZHAOXUDATA` or `ZHAOXUROOT`. The installer never selects it.
-- `other`: another partition table or filesystem. The installer never selects it.
+- `other`: a disk that is unreadable or too small for the layout. Setup does not list it.
 
 ### Choose MBR or GPT
 
@@ -192,24 +194,24 @@ GPT is the default and the row reads "自动 GPT（推荐）". Click "高级选�
 
 | Layout | Use case | What is written |
 | --- | --- | --- |
-| MBR | Legacy BIOS boot | stage1 at LBA0, stage2 at LBA1, FAT32 ESP from LBA2048 (64 MiB default, up to 256 MiB custom), ext4 root, optional FAT32 data partition |
-| GPT | UEFI boot (also boots under Legacy BIOS) | protective MBR, GPT header and partition table at LBA1/2, stage2 from LBA34 (occupying the GPT BIOS boot area), FAT32 ESP from LBA2048 (64 MiB default, up to 256 MiB custom), ext4 root, optional FAT32 data partition, backup GPT at the end of the disk |
+| MBR | Legacy BIOS boot | stage1 at LBA0, stage2 at LBA1, FAT32 ESP from LBA2048 (64 MiB default, up to 256 MiB custom), btrfs root, optional FAT32 data partition |
+| GPT | UEFI boot (also boots under Legacy BIOS) | protective MBR, GPT header and partition table at LBA1/2, stage2 from LBA34 (occupying the GPT BIOS boot area), FAT32 ESP from LBA2048 (64 MiB default, up to 256 MiB custom), btrfs root, optional FAT32 data partition, backup GPT at the end of the disk |
 
 ### Custom partitions and formatting
 
 Click "自定义分区" on the select screen. The layout editor shows three rows:
 
 - **EFI 系统分区**: FAT32, 64/128/256 MiB. Click the row to cycle; the disk must have room for the system partition.
-- **系统分区**: ext4, fills the remaining space after the ESP and the optional data partition (at least 64 MiB).
+- **系统分区**: btrfs (Fedora 45 `mkfs.btrfs` seed expanded to the partition), fills the remaining space after the ESP and the optional data partition (at least 128 MiB).
 - **数据分区**: none, or FAT32 `ZHAOXUDATA` at 64/128/256 MiB. Click the row to cycle; this is the partition that becomes `/media/<n>` after installation.
 
-"应用布局" returns to the select screen with the chosen sizes. The confirmation screen repeats the exact ESP/root/data sizes before anything is written. During installation the kernel formats every partition it creates: FAT32 for the ESP, ext4 for the root, and FAT32 labeled `ZHAOXUDATA` for the data partition. Custom sizes travel through `SYS_INSTALL_CONFIG` (71); the automatic 64 MiB ESP layout is still the default.
+"应用布局" returns to the select screen with the chosen sizes. The confirmation screen repeats the exact ESP/root/data sizes before anything is written. During installation the kernel formats every partition it creates: FAT32 for the ESP, btrfs for the root, and FAT32 labeled `ZHAOXUDATA` for the data partition. Custom sizes travel through `SYS_INSTALL_CONFIG` (71); the automatic 64 MiB ESP layout is still the default.
 
 ### Confirm, then install
 
 Clicking "安装 Zhaoxu OS" does not write anything yet. It opens a confirmation screen showing the selected disk, the layout and a red warning that the disk will be erased. Click "开始安装" ("Start installation") to begin, or "返回" ("Back") to change the selection. This second click is the point of no return.
 
-During the write the window shows "正在安装 Zhaoxu OS", a progress bar and a line such as "写入阶段 2 / 9". The UI process spawns a worker that performs the blocking `SYS_INSTALL_PROGRESS` call; the kernel publishes nine coarse stages (ext4 format, kernel, assets, MBR, stage 2, gap, ESP, verify, flush) into a shared page, and the parent repaints. It is stage progress, not a per-sector percentage. Actual time depends on disk speed: a SATA SSD takes seconds, while virtual and spinning disks take tens of seconds. Do not power off or remove the ISO.
+During the write the window shows "正在安装 Zhaoxu OS", a progress bar and a line such as "写入阶段 2 / 7". The UI process spawns a worker that performs the blocking `SYS_INSTALL_PROGRESS` call; the kernel publishes seven or eight coarse stages (btrfs root, MBR/GPT, Limine BIOS, gap, ESP, optional data partition, verify, flush) into a shared page, and the parent repaints. It is stage progress, not a per-sector percentage. Actual time depends on disk speed: a SATA SSD takes seconds, while virtual and spinning disks take tens of seconds. Do not power off or remove the ISO.
 
 On success the window turns green and reads:
 
@@ -226,12 +228,12 @@ Limine 12 reads FAT and ISO9660 only, so every file the boot manager loads lives
 - `/MiSans.ttf`: OpenType Chinese/Latin font (MiSans, with MiSans Global and Inter as the other supported faces).
 - `/WALL.RGB`: raw 1920x1080 frame of the default wallpaper.
 
-The ESP label is `ZHAOXUEFI`, its type is FAT32, and it holds `EFI/BOOT/BOOTX64.EFI`, `EFI/BOOT/limine.conf`, `boot/limine/limine-bios.sys`, `boot/limine/limine.conf` and those four payloads at its root. The ext4 root label is `ZHAOXUROOT` and carries the installed filesystem without boot files.
+The ESP label is `ZHAOXUEFI`, its type is FAT32, and it holds `EFI/BOOT/BOOTX64.EFI`, `EFI/BOOT/limine.conf`, `boot/limine/limine-bios.sys`, `boot/limine/limine.conf` and those four payloads at its root. The btrfs root label is `ZHAOXUROOT` and carries the installed filesystem without boot files.
 
 The matching success log on serial is:
 
 ```text
-[install] esp 131072 sectors, ext4 root ... @ 133120 (target ..., GPT)
+[install] esp 131072 sectors, btrfs root ... @ 133120 (target ..., GPT)
 [install] start t=..., kernel 968704 bytes, loader 405504, ...
 [install] stage 1/7 root formatted ...
 [install] stage 5/7 ESP built ...
@@ -264,7 +266,7 @@ Boot complete. Starting Aqua Desktop Environment.
 
 After a successful Legacy BIOS boot the log is the same from the kernel banner onwards; Limine stage 1/2 read the ESP through its FAT32 driver.
 
-`/` is still initramfs, and the ext4 root is forwarded to the `/bin/ext4fs` service. System programs start from initramfs, while the font and wallpaper Limine passes as modules come from the ESP. The installed desktop shows the wallpaper and Chinese automatically, with no further dependency on the ISO.
+`/` is still initramfs; the installer writes and verifies the btrfs root, but the running system does not mount it yet. System programs start from initramfs, while the font and wallpaper Limine passes as modules come from the ESP. The installed desktop shows the wallpaper and Chinese automatically, with no further dependency on the ISO.
 
 ---
 
@@ -346,10 +348,10 @@ Setup needs the framebuffer console. A build without a framebuffer starts GNU ba
 
 Setup asks the kernel for the block devices and only lists disks in the `target` role. If it is absent, common causes are:
 
-- The target disk is NVMe or USB, invisible to the AHCI driver.
-- The target disk already has a Windows/Linux partition table, and the first sector is neither blank nor Zhaoxu-like.
-- The target disk is smaller than about 68 MiB.
-- The target disk is a `ZHAOXUEFI` or `ZHAOXUDATA` volume, which the installer deliberately excludes.
+- The target disk is behind a controller with no bundle in `/bin/drivers` (AHCI, IDE, NVMe, SD/MMC, USB mass storage, virtio-scsi and Fusion-MPT are covered).
+- The disk is the installation medium itself: a `ZHAOXUEFI` volume or a USB stick carrying the `ZHAOXU_OS` ISO label, which the installer deliberately excludes so it cannot erase the disc it booted from.
+- The target disk is smaller than about 163 MiB.
+- The target disk is a `ZHAOXUDATA`/`ZHAOXUROOT` volume, which the installer deliberately excludes.
 - The motherboard SATA mode is not AHCI.
 
 If the disk exists but setup does not list it, press R to rescan; the kernel re-reads the block devices.
@@ -386,11 +388,11 @@ UEFI uses GOP, Legacy BIOS uses 32bpp VBE. Some discrete GPUs provide no usable 
 
 ### Installation stuck on the ESP stage
 
-The ESP build writes the kernel, font and wallpaper through the Ring3 driver service. A disk that reports I/O errors makes this stage repeat block requests; check the serial log for `[dev ] rpc timeout`, and reinstall once. A custom ESP smaller than 34 MiB is rejected before any write.
+The ESP build writes the kernel, font and wallpaper through the block driver bundle that owns the target disk. A disk that reports I/O errors makes this stage repeat block requests; check the serial log for `[dev ] rpc timeout`, and reinstall once. A root partition smaller than the 128 MiB btrfs seed is rejected before any write.
 
-### The target disk has an old system and the installer refuses it
+### The target disk has an old system on it
 
-The installer accepts only a blank disk or an existing Zhaoxu layout. To reinstall the whole disk, clear the partition table first. This step destroys all data on the disk; confirm the disk number more than once before running it. A disk whose ESP is the first partition starting at LBA 2048 also looks like a Zhaoxu layout, so confirm the disk is truly expendable first.
+A disk with an existing Windows/Linux partition table is listed normally and marked `(existing data)`. Selecting it and pressing F in the format warning erases the whole disk and installs the new layout; there is no need to clear the partition table first. Confirm the disk number more than once before running it. A disk whose ESP is the first partition starting at LBA 2048 also looks like a Zhaoxu layout, so confirm the disk is truly expendable first.
 
 Windows:
 
@@ -427,7 +429,7 @@ After installation the target disk should have two visible partitions. The GPT l
 | --- | --- | --- | --- |
 | BIOS boot (GPT only), from LBA34 | none | none | Limine stage 2 |
 | ESP, from LBA 2048, 64 MiB max | FAT32 | `ZHAOXUEFI` | Limine files plus `KERNEL.ELF`, `MiSans.ttf`, `WALL.RGB` |
-| ext4 root, after the ESP up to the backup GPT | ext4 | `ZHAOXUROOT` | installed filesystem, no boot files |
+| btrfs root, after the ESP up to the backup GPT | btrfs | `ZHAOXUROOT` | installed filesystem, no boot files |
 
 On a Linux host you can inspect it like this:
 

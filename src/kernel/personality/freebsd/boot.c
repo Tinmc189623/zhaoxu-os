@@ -11,6 +11,9 @@
  * symbols directly.
  */
 #include <boot.h>
+#if IO287 == 1
+#include <io287.h>
+#endif
 #include <kprintf.h>
 #include <mem.h>
 #include <personality.h>
@@ -81,6 +84,28 @@ static void services_init(const struct boot_info *bi)
     g_services.ipc_send = personality_ipc_send;
     g_services.ipc_recv = personality_ipc_recv;
     g_services.vfs_register = freebsd_vfs_register;
+    g_services.bsd_full = (zx_u32)bi->bsd_full;
+#if IO287 == 1
+    /* IO/287 owns every device; the personality reads this table to build
+     * newbus children instead of touching PCI configuration space. */
+    g_services.io287 = io287_ops_table();
+#endif
+}
+
+/* Prove the IO/287 ABI is usable from the personality: enumerate the bus
+ * node through the same function pointers the newbus bridge will use. */
+static void io287_handoff_report(const struct zx_core_services *services)
+{
+    if (!services->io287 || services->io287->count == 0)
+        return;
+    zx_u32 nodes = services->io287->count();
+    kprintf("[bsd ] io287 view: %u node(s)\n", (unsigned)nodes);
+    zx_u32 bus = services->io287->find_service("io287-pci");
+    struct zx_io287_info info;
+    if (bus != ZX_IO287_NONE &&
+        services->io287->info(bus, &info) == 0)
+        kprintf("[bsd ] io287 bus %s class %u state %u\n", info.name,
+                (unsigned)info.class_id, (unsigned)info.state);
 }
 
 /* Replaced by the machine port (M2) once the personality is linked. */
@@ -103,6 +128,7 @@ int freebsd_personality_start(const struct boot_info *bi)
         return -1;
     }
     kprintf("[bsd ] pmap window PASS\n");
+    io287_handoff_report(&g_services);
 
     kprintf("[bsd ] handing off to the FreeBSD personality\n");
     return freebsd_personality_port_start(&g_services);

@@ -2,7 +2,7 @@
  * Zhaoxu OS - kernel entry.
  *
  * The kernel core owns CPU setup, memory, scheduling, IPC and the VFS.  All
- * hardware devices are owned by the Ring3 driver service (/bin/drivers);
+ * hardware devices are owned by the Ring3 driver bundles (/bin/drivers);
  * the kernel only exchanges requests through the dev shared pages.
  */
 #include <apic.h>
@@ -11,7 +11,6 @@
 #include <cpu.h>
 #include <dev.h>
 #include <fbcon.h>
-#include <fs_rpc.h>
 #include <gdt.h>
 #include <idt.h>
 #include <intc.h>
@@ -26,6 +25,7 @@
 #include <process.h>
 #if IO287 == 1
 #include <io287.h>
+#include <kext.h>
 #endif
 #include <smp.h>
 #include <splash.h>
@@ -146,29 +146,30 @@ void kernel_main(struct boot_info *boot)
         kprintf("[per ] personality API unavailable\n");
     else if (personality_start(&g_boot) != 0)
         kprintf("[per ] personality boot handoff failed\n");
+    early_mark('A');
 
-#if FREEBSD_PERSONALITY == 1
-    if (personality_boot_info() &&
-        freebsd_personality_start(personality_boot_info()) != 0)
-        kprintf("[bsd ] personality start returned an error\n");
-#endif
-
+    /* Design ordering: the core is up, then IO/287 builds the device tree,
+     * then the FreeBSD personality consumes it.  The personality's hand-off
+     * must therefore come after the registry exists. */
 #if IO287 == 1
-    if (io287_init() != 0) {
+    if (io287_init(g_boot.rsdp) != 0) {
         kprintf("[io287] init failed\n");
     } else {
         int check = io287_selftest();
         kprintf("[io287] %u device(s), %u driver(s), selftest %s\n",
                 io287_device_count(), io287_driver_count(),
                 check == 0 ? "PASS" : "FAIL");
+        io287_dump();
     }
 #endif
+    early_mark('B');
 
     mmu_init();
     cpu_init();
     timer_init(1000);
     process_init();
     tty_init();
+    early_mark('C');
     splash_stage(10, "Memory and CPU");
 
     kprintf("[boot] higher-half kernel at 0x%llx (phys 0x%llx, %llu KiB)\n",
@@ -179,10 +180,24 @@ void kernel_main(struct boot_info *boot)
             g_boot.memory_map_desc_version);
 
     smp_init(g_boot.rsdp);
+    early_mark('D');
     intc_x86_init();
+    early_mark('E');
     if (apic_lapic_hz())
         apic_timer_start(APIC_VECTOR_TIMER, timer_hz());
+    early_mark('F');
     interrupts_enable();
+    early_mark('G');
+
+#if FREEBSD_PERSONALITY == 1
+    /* The personality runs after the core has a live scheduler, timer and
+     * interrupt path; mi_startup() expects an initialized kernel, and the
+     * device table it consumes was built earlier by IO/287. */
+    if (personality_boot_info() &&
+        freebsd_personality_start(personality_boot_info()) != 0)
+        kprintf("[bsd ] personality start returned an error\n");
+#endif
+
     splash_stage(30, "Interrupts and CPUs");
 
 #if SPLASH_BOOT_TEST == 1
@@ -201,25 +216,66 @@ void kernel_main(struct boot_info *boot)
 #endif
 
     vfs_init();
+    early_mark('H');
+
+#if IO287 == 1
+    /* Rule 50: kext bundles live under /lib/kext (rule 62 keeps /boot for
+     * boot assets).  The boot test loads /lib/kext/selftest.kext and proves
+     * a kext driver matches a PCI node through IO/287. */
+    kext_init();
+    kext_load_all();
+#if KEXT_BOOT_TEST == 1
+    {
+        int kext_status = kext_selftest();
+        kprintf("[kext] selftest %s\n",
+                kext_status == 0 ? "PASS" : "FAIL");
+    }
+#endif
+#endif
     splash_stage(45, "Filesystem core");
 
     /* The bar keeps creeping while these calls wait on Ring3; the stage is
      * announced before the wait so it never looks frozen at the previous
      * milestone. */
     splash_stage(52, "Driver service");
-    kprintf("[dev ] starting Ring3 driver service\n");
+    kprintf("[dev ] starting Ring3 driver bundles\n");
     if (dev_start() == 0)
-        kprintf("[dev ] driver service ready\n");
+        kprintf("[dev ] driver bundles ready\n");
     else
-        kprintf("[dev ] driver service unavailable\n");
+        kprintf("[dev ] no driver bundle came up\n");
     splash_stage(62, "Driver service");
 
+#if ZXE11_BOOT_TEST == 1
+    {
+        kprintf("[zxe11] spawning /data/ZTEST11.ZXE\n");
+        u64 test = process_spawn("/data/ZTEST11.ZXE", 0, NULL);
+        if (test) {
+            int status = -1;
+            process_wait(test, &status);
+            kprintf("[zxe11] exit %d (0 = PASS)\n", status);
+        } else {
+            kprintf("[zxe11] spawn failed\n");
+        }
+        kprintf("[zxe11] spawning /data/ZTESTDL.ZXE\n");
+        test = process_spawn("/data/ZTESTDL.ZXE", 0, NULL);
+        if (test) {
+            int status = -1;
+            process_wait(test, &status);
+            kprintf("[zxe11] dlopen exit %d (0 = PASS)\n", status);
+        } else {
+            kprintf("[zxe11] dlopen spawn failed\n");
+        }
+        for (;;)
+            hlt();
+    }
+#endif
+
+    /* Rule 45: the installed root volume is btrfs.  Setup writes it from the
+     * embedded Fedora mkfs.btrfs seed (kernel/fs/btrfs_install.c), so no
+     * Ring3 ext4 service starts on the install path any more.  The live root
+     * is the initramfs + ramfs copy-up, and ZHAOXUDATA is FAT32. */
     splash_stage(70, "Storage service");
-    kprintf("[fs  ] starting Ring3 ext4 service\n");
-    if (fs_service_start() == 0)
-        kprintf("[fs  ] ext4 service ready\n");
-    else
-        kprintf("[fs  ] ext4 service unavailable\n");
+    kprintf("[fs  ] ext4 install path retired (btrfs root, rule 45)\n");
     splash_stage(78, "Storage service");
 
 #if PERSONALITY_SELFTEST == 1
@@ -240,7 +296,7 @@ void kernel_main(struct boot_info *boot)
     timer_sleep_ms(100);
     kprintf("[time] ticks after 100 ms: %llu\n", timer_ticks());
 
-    kprintf("\n[vfs ] mounting storage through the driver service\n");
+    kprintf("\n[vfs ] mounting storage through the driver bundles\n");
     if (vfs_mount_data() == 0)
         kprintf("[vfs ] /mnt mounted (%s \"%s\")\n", vfs_data_fs(),
                 vfs_data_label());
@@ -577,9 +633,10 @@ void kernel_main(struct boot_info *boot)
         kprintf("\nStarting Setup.\n\n");
         console_reset_color();
 
-        u64 drivers_pid = process_spawn("/bin/drivers.udrv", 0, NULL);
-        if (!drivers_pid)
-            kprintf("[install] /bin/drivers unavailable; input will not work\n");
+        /* The common boot path already started the Ring3 driver bundles
+         * through dev_start(); a second spawn without its header argument
+         * would exit immediately, so Setup reads the existing tty/input
+         * rings instead. */
         u64 setup_pid = process_spawn("/bin/apps/install.zxe", 0, NULL);
         if (setup_pid) {
             int setup_status = -1;

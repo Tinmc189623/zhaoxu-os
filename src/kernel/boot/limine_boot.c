@@ -265,12 +265,19 @@ __attribute__((used)) struct boot_info *limine_boot_prepare(void)
     g_limine_boot.magic = BOOT_MAGIC;
     g_limine_boot.kernel_phys_base = physical_base;
     g_limine_boot.kernel_virt_base = virtual_base;
-    g_limine_boot.kernel_size = g_limine_executable_file.response &&
-                                        g_limine_executable_file.response
-                                            ->executable_file
-                                    ? g_limine_executable_file.response
-                                          ->executable_file->size
-                                    : 0;
+    struct limine_file *kernel_file =
+        g_limine_executable_file.response
+            ? g_limine_executable_file.response->executable_file
+            : 0;
+    g_limine_boot.kernel_size = kernel_file ? kernel_file->size : 0;
+    if (kernel_file) {
+        g_limine_boot.kernel_file_phys =
+            limine_physical((u64)(uintptr_t)kernel_file->address, hhdm);
+        g_limine_boot.kernel_file_size = kernel_file->size;
+    } else {
+        g_limine_boot.kernel_file_phys = 0;
+        g_limine_boot.kernel_file_size = 0;
+    }
     u64 image_end = (u64)(uintptr_t)__kernel_end - KERNEL_VMA;
     g_limine_boot.kernel_map_size = (image_end + 0x1FFFFF) & ~0x1FFFFFULL;
     g_limine_boot.flags = BOOT_FLAG_HIGHER_HALF;
@@ -279,6 +286,12 @@ __attribute__((used)) struct boot_info *limine_boot_prepare(void)
                 g_limine_executable_cmdline.response->cmdline
             ? (u64)cmdline_has(g_limine_executable_cmdline.response->cmdline,
                                "install")
+            : 0;
+    g_limine_boot.bsd_full =
+        g_limine_executable_cmdline.response &&
+                g_limine_executable_cmdline.response->cmdline
+            ? (u64)cmdline_has(g_limine_executable_cmdline.response->cmdline,
+                               "bsd=full")
             : 0;
 
     struct limine_framebuffer *framebuffer =

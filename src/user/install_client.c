@@ -13,6 +13,7 @@
 struct target_disk {
     int index;
     unsigned long mib;
+    int has_partitions;
     char model[56];
 };
 
@@ -47,9 +48,27 @@ static int starts_with(const char *text, const char *prefix)
     return 1;
 }
 
+/* True when the space-delimited field that starts at `field` equals `word`;
+ * `end` is the end of the whole line, so a field can run up to it. */
+static int token_is(const char *field, const char *end, const char *word)
+{
+    int i = 0;
+    while (word[i]) {
+        if (field + i >= end || field[i] != word[i])
+            return 0;
+        i++;
+    }
+    return field + i == end || field[i] == ' ';
+}
+
+/* Parse a decimal field, skipping the space that separates command words.
+ * Missing this skip made the worker read id 0 and fail to map the progress
+ * page, which left the parent waiting on a worker that had already exited. */
 static unsigned long parse_uint(const char *text, const char **end_out)
 {
     unsigned long value = 0;
+    while (*text == ' ')
+        text++;
     while (*text >= '0' && *text <= '9') {
         value = value * 10 + (unsigned long)(*text - '0');
         text++;
@@ -152,11 +171,13 @@ static void parse_targets(const char *text)
                 p++;
         }
 
-        if (count >= 6 && starts_with(field[5], "target") &&
-            (field[5] + 6 == end || field[5][6] == ' ')) {
+        if (count >= 6 &&
+            (token_is(field[5], end, "target") ||
+             token_is(field[5], end, "foreign"))) {
             struct target_disk *target = &g_targets[g_target_count++];
             target->index = (int)parse_uint(field[0], 0);
             target->mib = parse_uint(field[2], 0);
+            target->has_partitions = token_is(field[5], end, "foreign");
             target->model[0] = 0;
             if (count >= 7) {
                 const char *model = field[6];
@@ -177,7 +198,15 @@ static void parse_targets(const char *text)
 
 static int refresh_disks(void)
 {
-    long count = sys_disks(g_disks, sizeof(g_disks) - 1);
+    long count = 0;
+    /* Setup can start before the Ring3 driver service has published the disk
+     * table; wait briefly instead of reporting an empty machine. */
+    for (int attempt = 0; attempt < 25; attempt++) {
+        count = sys_disks(g_disks, sizeof(g_disks) - 1);
+        if (count > 0)
+            break;
+        sys_sleep(100);
+    }
     if (count <= 0) {
         g_target_count = 0;
         return 0;
@@ -193,7 +222,8 @@ static int refresh_disks(void)
 
 static int worker_main(const char *command)
 {
-    const char *cursor = command + 6;
+    /* "worker " is seven bytes; starting at six left a leading space. */
+    const char *cursor = command + 7;
     unsigned long id = parse_uint(cursor, &cursor);
     unsigned long disk = parse_uint(cursor, &cursor);
     unsigned long gpt = parse_uint(cursor, &cursor);
@@ -327,7 +357,8 @@ static int screen_disks(void)
                 u_puts(g_targets[i].model);
                 u_puts("  ");
                 put_uint(g_targets[i].mib);
-                line(" MiB");
+                line(g_targets[i].has_partitions ? " MiB  (existing data)"
+                                                 : " MiB");
             }
             line("");
             line("  Up/Down  Select a disk");
@@ -408,6 +439,11 @@ static int screen_confirm(void)
     u_puts("  ");
     put_uint(g_targets[g_selected].mib);
     line(" MiB");
+    if (g_targets[g_selected].has_partitions) {
+        line("");
+        line("This disk already holds a partition table or filesystem.");
+        line("All of it will be erased.");
+    }
     line("");
     line("  F      Format the disk and install");
     line("  ESC    Back");
@@ -421,8 +457,14 @@ static int screen_confirm(void)
     }
 }
 
+/* Redraw the progress screen in place.  Appending one more line per update
+ * used to fill the 80x25 console and scroll the whole screen up and down. */
 static void show_progress(unsigned long done, unsigned long total)
 {
+    banner();
+    line("Please wait while Setup installs the system.");
+    line("");
+    line("  This takes several minutes.  Do not remove the disc.");
     line("");
     u_puts("  Installing: ");
     put_uint(done);
@@ -447,10 +489,6 @@ static int run_install(void)
     g_progress->result = -1;
     g_progress->error[0] = 0;
 
-    banner();
-    line("Please wait while Setup installs the system.");
-    line("");
-    line("  This takes several minutes.  Do not remove the disc.");
     show_progress(0, 10);
 
     int worker = start_worker(g_targets[g_selected].index, g_gpt);
@@ -459,6 +497,7 @@ static int run_install(void)
 
     unsigned long last_done = 0xFFFFFFFFu;
     unsigned long last_total = 0xFFFFFFFFu;
+    unsigned long polls = 0;
     for (;;) {
         unsigned long done = g_progress->done;
         unsigned long total = g_progress->total;
@@ -469,6 +508,13 @@ static int run_install(void)
         }
         if (g_progress->finished)
             break;
+        /* 12000 polls at 100 ms is 20 minutes: a worker that dies without
+         * reporting must not leave Setup spinning forever. */
+        if (++polls > 12000) {
+            copy_text(g_error, sizeof(g_error),
+                      "the installer worker stopped reporting progress", 47);
+            return -1;
+        }
         sys_sleep(100);
     }
     __asm__ volatile("" ::: "memory");

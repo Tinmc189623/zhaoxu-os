@@ -33,6 +33,7 @@
 #include <zfd.h>
 #include <types.h>
 #include <vfs.h>
+#include <zxe_format.h>
 
 #define USER_ADDRESS_LIMIT  0x0000018000000000ULL
 
@@ -144,6 +145,10 @@
 #define SYS_READLINK        105
 #define SYS_LAST_ERROR      112
 #define SYS_CONSOLE_CLEAR   113
+#define SYS_ZXE_STUB_ALLOC  114
+#define SYS_ZXE_STUB_SEAL   115
+#define SYS_ZXE_DLOPEN      116
+#define SYS_ZXE_DLCLOSE     117
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -628,8 +633,11 @@ static long syscall_disks(struct process *process, u64 buffer_pointer,
     int used = ksnprintf(text, sizeof(text), "Idx Port Size Label Role Model\n");
 
     for (int i = 0; i < count && used > 0 && (u64)used < sizeof(text); i++) {
-        const char *role = disks[i].is_esp      ? "media"
+        const char *role = (disks[i].is_esp || disks[i].is_media)
+                               ? "media"
                            : disks[i].is_data   ? "data"
+                           : disks[i].is_target && disks[i].has_partitions
+                                                ? "foreign"
                            : disks[i].is_target ? "target"
                                                 : "other";
         usize remaining = sizeof(text) - (usize)used;
@@ -978,11 +986,14 @@ static long syscall_memfd_phys(struct process *process, u64 fd, u64 index)
 
 static u64 g_display_map_va = 0x0000010200000000ULL; /* 1 TiB + 8 GiB */
 
-/* Map a device MMIO BAR (possibly above 4 GiB) into the trusted display
- * service.  PCI BARs on modern virtio live above the 0..4 GiB identity map. */
+/* Map a device MMIO BAR (possibly above 4 GiB) into a trusted service.
+ * The display service and the driver service both need this: a VMware or
+ * QEMU guest with several GiB of RAM places NVMe and virtio BARs above the
+ * 0..4 GiB identity window. */
 static long syscall_map_phys(struct process *process, u64 physical, u64 size)
 {
-    if (!process || !process->space || !process->display_cap)
+    if (!process || !process->space ||
+        (!process->display_cap && !process->mmio_cap))
         return -1;
     if (!size || (physical & 0xFFF) || (size & 0xFFF))
         return -1;
@@ -1007,6 +1018,78 @@ static long syscall_map_phys(struct process *process, u64 physical, u64 size)
         }
     }
     return (long)address;
+}
+
+/* ZXE v1.1 lazy-stub window.  The userland linker asks for writable pages,
+ * writes one push/jmp stub per function import, then seals them RX. */
+#define ZXE_STUB_BASE  0x0000010040000000ULL
+#define ZXE_STUB_LIMIT 0x0000010080000000ULL
+
+static long syscall_zxe_stub_alloc(struct process *process, u64 pages)
+{
+    if (!process || !process->space || !pages || pages > 256)
+        return -1;
+    if (!process->stub_cursor)
+        process->stub_cursor = ZXE_STUB_BASE;
+    u64 va = process->stub_cursor;
+    u64 size = pages * PAGE_SIZE;
+    if (va < ZXE_STUB_BASE || va + size > ZXE_STUB_LIMIT ||
+        (va & (PAGE_SIZE - 1)))
+        return -1;
+    for (u64 i = 0; i < pages; i++)
+        if (!process_map_page(process, va + i * PAGE_SIZE, VMM_WRITABLE))
+            return -1;
+    process->stub_cursor = va + size;
+    return (long)va;
+}
+
+/* Copy a bounded NUL-terminated user path into kernel memory. */
+static long copy_user_path(char *path, u64 capacity, u64 user_address)
+{
+    if (!path || !capacity || !user_address)
+        return -1;
+    const char *source = (const char *)(uintptr_t)user_address;
+    for (u64 i = 0; i < capacity; i++) {
+        path[i] = source[i];
+        if (!path[i])
+            return 0;
+    }
+    path[capacity - 1] = 0;
+    return -1;
+}
+
+static long syscall_zxe_dlopen(struct process *process, u64 path_address,
+                               u64 descriptor_address)
+{
+    char path[ZXE_MAX_PATH];
+    if (copy_user_path(path, sizeof(path), path_address) != 0)
+        return -ZXE_ERR_EXEC;
+    struct zxe_ld_module descriptor;
+    int handle = zxe_dlopen(process, path, &descriptor);
+    if (handle < 0)
+        return handle;
+    if (process_user_write(process, descriptor_address, &descriptor,
+                           sizeof(descriptor)) != 0)
+        return -ZXE_ERR_EXEC;
+    return handle;
+}
+
+static long syscall_zxe_dlclose(struct process *process, u64 handle)
+{
+    return zxe_dlclose(process, (u32)handle);
+}
+
+static long syscall_zxe_stub_seal(struct process *process, u64 va, u64 pages)
+{
+    if (!process || !process->space || !pages || pages > 256 ||
+        va < ZXE_STUB_BASE || (va & (PAGE_SIZE - 1)) ||
+        va + pages * PAGE_SIZE > ZXE_STUB_LIMIT)
+        return -1;
+    for (u64 i = 0; i < pages; i++)
+        if (vmm_space_protect_page(process->space, va + i * PAGE_SIZE, 0) !=
+            0)
+            return -1;
+    return 0;
 }
 
 /* klogctl: copy the kernel log ring out (types follow the Linux ABI). */
@@ -1551,6 +1634,18 @@ void syscall_dispatch(struct interrupt_frame *frame)
     case SYS_CONSOLE_CLEAR:
         console_clear();
         result = 0;
+        break;
+    case SYS_ZXE_STUB_ALLOC:
+        result = syscall_zxe_stub_alloc(process, frame->rdi);
+        break;
+    case SYS_ZXE_STUB_SEAL:
+        result = syscall_zxe_stub_seal(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_ZXE_DLOPEN:
+        result = syscall_zxe_dlopen(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_ZXE_DLCLOSE:
+        result = syscall_zxe_dlclose(process, frame->rdi);
         break;
     case SYS_RT_SIGACTION:
         result = sys_rt_sigaction(process, frame->rdi, frame->rsi, frame->rdx,

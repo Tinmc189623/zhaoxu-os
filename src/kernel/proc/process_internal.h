@@ -46,6 +46,21 @@ struct process {
     int thread_reaped;
     int block_cap;   /* trusted block I/O (syscalls 38..42) */
     int display_cap; /* trusted KMS scanout pages (/bin/display) */
+    int mmio_cap;    /* trusted device MMIO map (/bin/drivers/*.udrv) */
+    u64 stub_cursor; /* ZXE v1.1 lazy-stub window hand-out address */
+    /* ZXE v1.1 modules of this process: startup modules plus dlopen() ones.
+     * Kept for /proc/<pid>/zxemaps and for dlopen name lookup. */
+    u64 zxe_metadata_cursor;
+    u32 zxe_module_count;
+    struct zxe_proc_module {
+        u64 base;
+        u64 image_size;
+        u64 metadata_va;
+        u64 metadata_size;
+        u64 name_va;
+        u32 flags;
+        u32 closable;
+    } zxe_modules[24];
     struct address_space *space;
     int mapping_count;
     int mapping_capacity;
