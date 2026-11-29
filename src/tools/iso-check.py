@@ -28,7 +28,6 @@ REQUIRED_FILES = [
     "casper/initrd.img",
     "casper/kernel.elf",
     "casper/manifest",
-    "casper/vga10h.kext",
     "casper/README.diskdefines",
     "casper/uuid",
     ".disk/casper-uuid-generic",

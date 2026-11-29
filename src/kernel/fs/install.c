@@ -2,25 +2,27 @@
  * Zhaoxu OS - self-contained disk installer.
  *
  * No extra installation media is required (rule 27): the UEFI loader comes
- * from the initramfs (/boot/limine/BOOTX64.EFI) and the kernel is the
- * running image.  The installer formats the FAT32 ESP itself and delegates
- * the ext4 root volume to the Ring3 /bin/ext4fs service over the fs RPC
- * channel, then writes either an MBR or a GPT layout (rule 15):
+ * from the initramfs (/boot/limine/BOOTX64.EFI) and the installed kernel is
+ * the exact KERNEL.ELF file Limine loaded, taken from the Limine executable
+ * file response.  The installer formats the FAT32 ESP itself and writes the
+ * btrfs root volume from the embedded Fedora mkfs.btrfs seed
+ * (kernel/fs/btrfs_install.c), then writes either an MBR or a GPT layout
+ * (rule 15):
  *
- *   MBR: LBA0 stage1, LBA1 stage2, gap, ESP at LBA 2048, ext4 root after.
+ *   MBR: LBA0 stage1, LBA1 stage2, gap, ESP at LBA 2048, btrfs root after.
  *   GPT: LBA0 stage1 + protective MBR, LBA1/2 header+entries, stage2 at
- *        LBA34, gap, ESP at LBA 2048, ext4 root, backup GPT at the end.
+ *        LBA34, gap, ESP at LBA 2048, btrfs root, backup GPT at the end.
  *
  * Limine 12 reads FAT and ISO9660 only, so KERNEL.ELF, MiSans.ttf and
  * WALL.RGB live under /boot/limine on the ESP (the layout in the ESP example
- * of CLAUDE.md); the ext4 root carries the installed filesystem and no boot
+ * of CLAUDE.md); the btrfs root carries the installed filesystem and no boot
  * files.  The boot chain is firmware -> Limine -> boot/limine/KERNEL.ELF
  * (rule 31); no flat kernel image is loaded.
  */
 #include <block.h>
 #include <boot.h>
+#include <btrfs_install.h>
 #include <fat32.h>
-#include <fs_rpc.h>
 #include <install.h>
 #include <kprintf.h>
 #include <mem.h>
@@ -36,14 +38,14 @@
 #define ESP_DEFAULT_SECTORS 131072u    /* 64 MiB, the automatic layout */
 #define ESP_MAX_SECTORS 524288u        /* 256 MiB, custom layout */
 #define ESP_MIN_SECTORS 70000u         /* FAT32 needs >= 65525 clusters */
-#define EXT4_MIN_SECTORS 65536u        /* 32 MiB: kernel + font + wallpaper */
+#define BTRFS_MIN_SECTORS 262144u      /* 128 MiB: the mkfs.btrfs seed */
 #define DATA_MIN_SECTORS 131072u       /* 64 MiB FAT32 data volume */
 #define KERNEL_MAX_BYTES (64u * 1024u * 1024u)
 #define LOADER_MAX_BYTES (16u * 1024u * 1024u)
 #define LIMINE_BIOS_HDD_MAX (4u * 1024u * 1024u)
 #define FONT_MAX_BYTES (32u * 1024u * 1024u)
 #define WALLPAPER_MAX_BYTES (32u * 1024u * 1024u)
-/* The ext4/FAT writers and the MBR/GPT fields use 32-bit sector counts. */
+/* The btrfs/FAT writers and the MBR/GPT fields use 32-bit sector counts. */
 #define MAX_DISK_SECTORS 0xFFFFFFFFULL
 #define GPT_HEADER_LBA 1u
 #define GPT_ENTRIES_LBA 2u
@@ -52,13 +54,6 @@
 #define GPT_ENTRY_SECTORS 32u
 #define GPT_BIOS_START 34u
 #define GPT_BACKUP_SECTORS 33u
-
-#define KERNEL_VMA 0xffffffff80000000ULL
-#define KERNEL_FILE_HEADER 0x1000u
-
-/* End of the linked image; the installer snapshots KERNEL_VMA..__kernel_end
- * because the medium carries no flat kernel copy any more (rule v1.14.3). */
-extern char __kernel_end[];
 
 static const u8 g_guid_esp[16] = {
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
@@ -150,10 +145,9 @@ static u32 get_le32(const u8 *p)
            ((u32)p[3] << 24);
 }
 
-static void put_le16(u8 *p, u16 value)
+static u64 get_le64(const u8 *p)
 {
-    p[0] = (u8)value;
-    p[1] = (u8)(value >> 8);
+    return (u64)get_le32(p) | ((u64)get_le32(p + 4) << 32);
 }
 
 static void put_le32(u8 *p, u32 value)
@@ -168,47 +162,6 @@ static void put_le64(u8 *p, u64 value)
 {
     put_le32(p, (u32)value);
     put_le32(p + 4, (u32)(value >> 32));
-}
-
-/* Wrap the in-memory kernel image in a one-segment ELF so the UEFI loader
- * can validate and relocate it.  The image itself starts at KERNEL_VMA. */
-static u8 *build_kernel_elf(const u8 *image, u64 size, u64 *file_size)
-{
-    u64 total = KERNEL_FILE_HEADER + size;
-    u8 *file = kmalloc(total);
-    if (!file)
-        return NULL;
-    memset(file, 0, KERNEL_FILE_HEADER);
-
-    file[0] = 0x7F;
-    file[1] = 'E';
-    file[2] = 'L';
-    file[3] = 'F';
-    file[4] = 2;
-    file[5] = 1;
-    file[6] = 1;
-    put_le16(file + 16, 2);
-    put_le16(file + 18, 62);
-    put_le32(file + 20, 1);
-    put_le64(file + 24, KERNEL_VMA);
-    put_le64(file + 32, 64);
-    put_le16(file + 52, 64);
-    put_le16(file + 54, 56);
-    put_le16(file + 56, 1);
-
-    u8 *header = file + 64;
-    put_le32(header + 0, 1);
-    put_le32(header + 4, 7);
-    put_le64(header + 8, KERNEL_FILE_HEADER);
-    put_le64(header + 16, KERNEL_VMA);
-    put_le64(header + 24, KERNEL_VMA);
-    put_le64(header + 32, size);
-    put_le64(header + 40, (size + 0x1FFFFFULL) & ~0x1FFFFFULL);
-    put_le64(header + 48, 0x1000);
-
-    memcpy(file + KERNEL_FILE_HEADER, image, (usize)size);
-    *file_size = total;
-    return file;
 }
 
 /* A previous Zhaoxu install: our MBR (0xEF/0x0C/0x0E first partition at
@@ -237,6 +190,33 @@ static int sector_is_our_mbr(const u8 *sector)
     return 0;
 }
 
+/* A valid MBR partition table: the boot signature plus at least one non-empty
+ * entry (a protective 0xEE entry included).  The disk is not blank, but it is
+ * still a legitimate installation target once the user confirms erasure. */
+static int sector_has_partition_table(const u8 *sector)
+{
+    if (sector[510] != 0x55 || sector[511] != 0xAA)
+        return 0;
+    for (int i = 0; i < 4; i++)
+        if (sector[446 + i * 16 + 4] != 0)
+            return 1;
+    return 0;
+}
+
+/* A USB stick written with this ISO carries the Zhaoxu ISO9660 image at
+ * byte zero, so its primary volume descriptor sits at 2048-byte LBA 16
+ * (512-byte LBA 64).  Recognition by label, not by a boot-sector guess,
+ * keeps Setup from offering to erase the medium it was started from. */
+static int disk_is_zhaoxu_media(int disk)
+{
+    u8 volume[512];
+    if (block_disk_read(disk, 64, 1, volume) != 0)
+        return 0;
+    if (volume[0] != 1 || memcmp(volume + 1, "CD001", 5) != 0)
+        return 0;
+    return memcmp(volume + 40, "ZHAOXU_OS", 9) == 0;
+}
+
 int install_scan(struct install_disk_info *out, int capacity)
 {
     int count = 0;
@@ -255,21 +235,32 @@ int install_scan(struct install_disk_info *out, int capacity)
         }
         info->model[n] = 0;
 
+        int readable = block_disk_read(i, 0, 1, g_sector) == 0;
         int blank = 0;
         int installed = 0;
-        if (block_disk_read(i, 0, 1, g_sector) == 0) {
+        if (readable) {
             blank = sector_is_blank(g_sector);
             installed = !blank && sector_is_our_mbr(g_sector);
             label_from_sector(g_sector, info->label);
+            info->is_media = disk_is_zhaoxu_media(i);
+            info->has_partitions =
+                !blank && !installed && !info->is_media &&
+                sector_has_partition_table(g_sector);
         }
         info->is_esp = strcmp(info->label, "ZHAOXUEFI") == 0;
         info->is_data = strcmp(info->label, "ZHAOXUDATA") == 0 ||
                         strcmp(info->label, "ZHAOXUROOT") == 0;
-        info->is_target = !info->is_esp && !info->is_data &&
-                          (blank || installed) &&
+        /* Every readable writable disk with room for the layout is offered:
+         * a real machine's disk almost always carries another partition table
+         * or filesystem, and refusing to list it is what made Setup report
+         * "no installation disk was found".  Only the live media volumes
+         * themselves stay excluded, and the confirmation screen warns before
+         * the foreign data is erased. */
+        info->is_target = readable && !info->is_esp && !info->is_data &&
+                          !info->is_media &&
                           info->sectors >=
                               INSTALL_PARTITION_LBA + ESP_MIN_SECTORS +
-                                  EXT4_MIN_SECTORS;
+                                  BTRFS_MIN_SECTORS;
     }
     return count;
 }
@@ -539,10 +530,7 @@ static void stage_report(void (*progress)(void *context, u32 done, u32 total),
             (unsigned long long)timer_ticks());
 }
 
-/* Every failure after the ext4 FORMAT must leave the service in a clean
- * state: one SYNC commits the chunks already sent and restores the volume
- * that was mounted before the install (ext4fs does the restore on SYNC).
- * The three heap buffers are freed in exactly one place each. */
+/* The three heap buffers are freed in exactly one place each. */
 int install_run(int target_disk, int gpt, const struct install_layout *layout,
                 void (*progress)(void *context, u32 done, u32 total),
                 void *context)
@@ -560,15 +548,19 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
         return -1;
     }
 
+    kprintf("[install] run disk %d gpt %d t=%llu\n", target_disk, gpt,
+            (unsigned long long)timer_ticks());
     struct install_disk_info disks[8];
     int count = install_scan(disks, 8);
+    kprintf("[install] scan %d disk(s) t=%llu\n", count,
+            (unsigned long long)timer_ticks());
     int is_target = 0;
     for (int i = 0; i < count; i++) {
         if (disks[i].disk == target_disk && disks[i].is_target)
             is_target = 1;
     }
     if (!is_target) {
-        set_error("target is not a blank Zhaoxu target disk");
+        set_error("target disk is not an installation target");
         return -1;
     }
 
@@ -596,21 +588,21 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
             return -1;
         }
     }
-    if (usable < ESP_MIN_SECTORS + EXT4_MIN_SECTORS + data_sectors) {
+    if (usable < ESP_MIN_SECTORS + BTRFS_MIN_SECTORS + data_sectors) {
         set_error("target disk is too small for this layout");
         return -1;
     }
-    if (!layout && (u64)esp_sectors > usable - EXT4_MIN_SECTORS)
-        esp_sectors = (u32)(usable - EXT4_MIN_SECTORS);
+    if (!layout && (u64)esp_sectors > usable - BTRFS_MIN_SECTORS)
+        esp_sectors = (u32)(usable - BTRFS_MIN_SECTORS);
     u64 root_sectors_wide = usable - esp_sectors - data_sectors;
     if (root_sectors_wide > 0xFFFFFFFFULL) {
-        set_error("root partition exceeds the ext4 sector range");
+        set_error("root partition exceeds the btrfs sector range");
         return -1;
     }
     u32 root_sectors = (u32)root_sectors_wide;
     u64 root_lba = INSTALL_PARTITION_LBA + esp_sectors;
     u64 data_lba = root_lba + root_sectors;
-    kprintf("[install] esp %u sectors, ext4 root %u sectors @ %llu, "
+    kprintf("[install] esp %u sectors, btrfs root %u sectors @ %llu, "
             "data %llu sectors @ %llu (target %llu sectors, %s)\n",
             esp_sectors, root_sectors, (unsigned long long)root_lba,
             (unsigned long long)data_sectors,
@@ -623,10 +615,9 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
     u64 bios_sys_bytes = 0;
     u8 *bios_hdd = NULL;
     u64 bios_hdd_bytes = 0;
-    u8 *kernel_file = NULL;
+    const u8 *kernel_file = NULL;
     u64 kernel_file_size = 0;
     u8 *font_copy = NULL;
-    int fs_dirty = 0;
     char limine_config[512];
 
     if (vfs_read_all("/boot/limine/BOOTX64.EFI", &loader, &loader_bytes) != 0 ||
@@ -647,24 +638,29 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
         set_error("embedded Limine BIOS image is missing or too large");
         goto fail;
     }
-    /* The running image is the only kernel copy on the medium: snapshot its
-     * mapped window and wrap it in a one-segment ELF for the ESP. */
+    kprintf("[install] boot files ready t=%llu\n",
+            (unsigned long long)timer_ticks());
+    /* Install the exact KERNEL.ELF file Limine loaded, never a snapshot of
+     * the running image: the live kernel's data and bss carry the installer
+     * session's state (a snapshot inherited the PCI bus id and enumerated no
+     * devices on the next boot).  The Limine executable-file response is the
+     * original file, identity-mapped and still resident. */
     const struct boot_info *bi = boot_get_info();
-    if (!bi || !bi->kernel_virt_base) {
-        set_error("running kernel image is unavailable");
+    if (!bi || !bi->kernel_file_phys || bi->kernel_file_size < 64 ||
+        bi->kernel_file_size > KERNEL_MAX_BYTES) {
+        set_error("the bootable kernel file is unavailable");
         goto fail;
     }
-    const u8 *kernel = (const u8 *)(uintptr_t)bi->kernel_virt_base;
-    u64 kernel_bytes = (u64)(uintptr_t)__kernel_end - bi->kernel_virt_base;
-    if (kernel_bytes == 0 || kernel_bytes > KERNEL_MAX_BYTES) {
-        set_error("running kernel image is unavailable or too large");
+    kernel_file = (const u8 *)(uintptr_t)bi->kernel_file_phys;
+    kernel_file_size = bi->kernel_file_size;
+    if (memcmp(kernel_file, "\x7F""ELF", 4) != 0 || kernel_file[4] != 2 ||
+        kernel_file[5] != 1) {
+        set_error("the bootable kernel file is not an ELF64 image");
         goto fail;
     }
-    kernel_file = build_kernel_elf(kernel, kernel_bytes, &kernel_file_size);
-    if (!kernel_file || kernel_file_size > KERNEL_MAX_BYTES) {
-        set_error("cannot build the kernel ELF image");
-        goto fail;
-    }
+    kprintf("[install] kernel image %llu bytes t=%llu\n",
+            (unsigned long long)kernel_file_size,
+            (unsigned long long)timer_ticks());
 
     const struct boot_info *info = boot_get_info();
     const u8 *font = (const u8 *)(uintptr_t)info->font_phys;
@@ -707,7 +703,7 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
         goto fail;
     }
 
-    /* Everything Limine must read goes on the ESP: it has no ext4 driver,
+    /* Everything Limine must read goes on the ESP: it has no btrfs driver,
      * so the root volume only carries the filesystem, not boot files. */
     struct fat32_boot_file boot_files[3];
     u32 boot_file_count = 0;
@@ -728,9 +724,9 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
         boot_file_count++;
     }
 
-    /* Coarse stages: format, MBR/GPT, Limine BIOS, gap, ESP, optional data
-     * format, verify and flush.  Report before the long format so the UI can
-     * show a real denominator instead of an indeterminate 0/1. */
+    /* Coarse stages: btrfs root, MBR/GPT, Limine BIOS, gap, ESP, optional
+     * data format, verify and flush.  Report before the long btrfs write so
+     * the UI has a real denominator instead of an indeterminate 0/1. */
     u32 steps = data_sectors ? 8 : 7;
     u32 step = 0;
     if (progress)
@@ -742,21 +738,11 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
             (unsigned long long)bios_sys_bytes,
             (unsigned long long)bios_hdd_bytes);
 
-    if (fs_call_format(target_disk, root_lba, root_sectors,
-                       "ZHAOXUROOT") != 0) {
-        set_error("ext4 service could not format the root volume");
+    if (btrfs_install_root(target_disk, root_lba, root_sectors) != 0) {
+        set_error(btrfs_install_last_error());
         goto fail;
     }
-    /* The service now has the target mounted: every later failure must
-     * SYNC (commit + restore the previous mount) in the cleanup path. */
-    fs_dirty = 1;
-    if (fs_call_sync() != 0) {
-        set_error("ext4 service could not sync the root volume");
-        /* The cleanup retries the (idempotent) sync once. */
-        goto fail;
-    }
-    fs_dirty = 0;
-    stage_report(progress, context, &step, steps, "root formatted");
+    stage_report(progress, context, &step, steps, "btrfs root written");
 
     if (write_mbr(target_disk, total, esp_sectors, root_sectors,
                   data_sectors, gpt) != 0) {
@@ -833,10 +819,14 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
         set_error("verification failed: ESP is not FAT32");
         goto fail;
     }
-    u8 super[1024];
-    if (block_disk_read(target_disk, root_lba + 2, 2, super) != 0 ||
-        super[0x38] != 0x53 || super[0x39] != 0xEF) {
-        set_error("verification failed: root partition is not ext4");
+    /* Primary btrfs superblock: 64 KiB into the partition, magic at +0x40
+     * and total_bytes at +0x70 must describe the whole partition. */
+    u8 super[4096];
+    if (block_disk_read(target_disk, root_lba + 128, 8, super) != 0 ||
+        memcmp(super + 0x40, "_BHRfS_M", 8) != 0 ||
+        get_le64(super + 0x70) !=
+            (((u64)root_sectors * SECTOR_SIZE) & ~4095ULL)) {
+        set_error("verification failed: root partition is not btrfs");
         goto fail;
     }
     if (data_sectors) {
@@ -857,17 +847,13 @@ int install_run(int target_disk, int gpt, const struct install_layout *layout,
 
     g_error[0] = 0;
     kfree(font_copy);
-    kfree(kernel_file);
     kfree(bios_hdd);
     kfree(bios_sys);
     kfree(loader);
     return 0;
 
 fail:
-    if (fs_dirty)
-        fs_call_sync();
     kfree(font_copy);
-    kfree(kernel_file);
     kfree(bios_hdd);
     kfree(bios_sys);
     kfree(loader);

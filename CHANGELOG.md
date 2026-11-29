@@ -2,6 +2,58 @@
 
 Full version history of Zhaoxu OS. See [README.md](README.md) for what the current release does; `version.cfg` is the single source of version numbers.
 
+## 0.8.1 「Cedar」
+
+### Ring3 驱动拆分为每驱动一个 `.udrv`（规则 60）
+- 删除多驱动服务包 `/bin/drivers.udrv`（`apps/drivers/main.c` 与 `drivers.zxe`/`drivers.uelf` 目标）：一个包含全部驱动的 UDRV 包不再存在。
+- 新增 `apps/drivers/common/runtime.c`：每个 bundle 只链接一个驱动源文件加这个运行时；它解析内核传入的 header 物理地址、填本驱动的磁盘表、置 READY、处理 READ/WRITE/FLUSH/INFO/RTC。
+- 16 个独立包：`serial`、`ps2`、`rtc`、`ahci`、`ide`、`nvme`、`sdhci`、`usb_msc`、`virtio_scsi`、`mpt_scsi`、`e1000`、`hda`、`ehci`、`ohci`、`i2c`、`spi`；`drivers/scsi.adb`（ATAPI 光学层）与依赖 i2c 驱动的 thermal 驱动随旧服务一起删除，等能独立成包时再加回。
+- `kernel/proc/dev.c` 改为每驱动一个 channel：header、DMA、input 三页加一个共享 log 页；全局磁盘表把 READY 块驱动列出来，READ/WRITE/FLUSH 按全局磁盘号路由到对应 channel，键盘鼠标按 `DEV_CAP_INPUT` 轮询，RTC 按 `DEV_CAP_RTC` 定位。日志只由 `serial.udrv` 排空。
+- `process.c` 的 trusted/mmio 能力从单一 `/bin/drivers.udrv` 改为 `/bin/drivers/*.udrv` 任意 bundle；进程/线程槽从 16/32 提到 64/64，驱动不再全部钉在 CPU 0。
+- 实测（QEMU q35，2 GiB，4 vCPU，virtio-scsi）：`[dev] 16 driver(s), 1 block disk(s)`，安装器完成 GPT + FAT32 ESP + btrfs 根，`_BHRfS_M` 与 `total_bytes` 正确；`mptsas1068` 同样识别。
+- 内核测试与 host-test 通过；旧的 `drivers.udrv` 分发路径、文档与日志全部改为 `/bin/drivers/<name>.udrv`。
+
+### IO/287 补齐 OS_5P kext 加载器（规则 50）
+- 新增 `kernel/include/kext.h` 与 `kernel/kext/loader.c`：kext 是 `<name>.kext/` 包，`manifest` 给出 `name`、`version`、`abi=OS5P-KEXT-1`、`slot`、`entry`，`payload` 是 ELF64 可执行文件，链接在固定窗口 `0xffffffff88000000..0xffffffff90000000` 的 8 个 16 MiB 槽位之一。
+- 加载器逐段映射 PT_LOAD 到链接地址（无需运行时重定位），把 `struct kext_env`（ABI 版本、日志函数、`struct zx_core_services`、IO/287 ops 表、`register_driver`）交给入口；卸载先调用 shutdown 钩子，强制注销该 kext 注册的全部驱动（先停设备），再解除映射并归还物理页。
+- 服务表 ABI 升到 v8：`struct zx_io287_ops` 末尾新增 `register_driver`/`unregister_driver`；`io287_unregister_driver_force()` 会先 terminate 驱动拥有的设备。等价于 IOKit 的 `IOService::terminate` + 驱动退役。
+- 修复驱动表删除时的下标错位：退役一个驱动时把最后一个驱动填进空位，并同步更新设备上的驱动下标。
+- `kext/selftest` 是一个真实 kext（链接在 slot 0），注册一个匹配 PCI 主桥（class 06/00/00）的驱动族；`KEXT_BOOT_TEST=1` 启动后串口输出 `[kext] loaded selftest in slot 0`、`[kext] selftest driver started 1 node(s)`、`[kext] selftest PASS`。
+- IO/287 自检不再把主桥留在 terminated 状态：清理时恢复为 published，真实驱动（kext 或 BSD 人格）仍可认领。
+- `kernel/io287/pci.cpp` 增加 ACPI MCFG ECAM：`io287_init(rsdp)` 解析 RSDP → XSDT/RSDT → MCFG，把配置空间访问切到内存映射窗口（`[io287] ECAM e0000000 bus 0..255`），PCIe 桥后面的非 0 总线设备因此进入设备树；没有 MCFG 时仍回落到 0xCF8/0xCFC。`kext_load_all()` 扫描 `/lib/kext` 并加载每个 bundle（规则 62：kext 不进 `/boot`）。
+- ISO 打包不再把 `out/drivers.zxe` 复制成 `casper/vga10h.kext`：UDRV 与 kext 是两种东西（规则 60/61），`vga10h.kext` 只在存在真实单驱动 kext 时才出现。
+
+### SCSI 检测的真实缺陷（实机复现并修复）
+- `drivers/pcie.adb` 的 RSDP 签名常量写成了 `16#20525344#`（字节 “DSR ”），正确的 “RSD ” 是 `16#20445352#`；此前 ACPI/MCFG 永远被拒，ECAM 关闭，只能走 bus 0 的传统配置空间。
+- `apps/drivers/virtio_scsi.c` 只匹配 `1af4:1042`（那是 virtio-blk 的现代 ID），现代 virtio-scsi 是 `1af4:1048`；已同时支持过渡态 `1af4:1004`。
+- 2 GiB 以上内存的 QEMU 把 64 位 prefetchable BAR 放到 4 GiB 之上，而 Ring3 驱动只有低 4 GiB 恒等映射，第一次 MMIO 写就把整个驱动服务打死，串口停在 `[vscsi] caps ok`。现在 BAR 基址 >= 4 GiB 时用 `driver_map_phys()` 显式映射 64 KiB 窗口；设备复位等待也改成有界循环。
+- 复测：QEMU `virtio-scsi-pci + scsi-hd`（2 GiB 内存）输出 `[vscsi] disks 1`、`QEMU HARDDISK 4194304 sectors`，安装器完成 GPT + ESP + btrfs 根的完整安装；`mptsas1068 + scsi-hd` 输出 `[mpt] disks 1`。
+
+### 安装器彻底离开 ext4（规则 45）
+- 启动路径不再拉起 `/bin/ext4fs`：`kernel/main.c` 删除 `fs_service_start()`，串口打印 `[fs  ] ext4 install path retired (btrfs root, rule 45)`。
+- initramfs 不再打包 `ext4fs.udrv`；构造 initramfs 时清理旧 staging 目录里的残留文件。ext4 源码与宿主测试保留，但不在安装/启动链上。
+- 安装实测（2 GiB virtio-scsi 盘）：GPT 分区表、FAT32 `ZHAOXUEFI` ESP、`_BHRfS_M` 主超级块、`total_bytes` 等于对齐后的 root 分区大小，7 个阶段全部通过，串口 `[install] complete`。
+
+### IO/287 到 IOKit 级，并接入 FreeBSD newbus
+- `kernel/io287/core.cpp` 增加 IOService 形状的客户端生命周期：`io287_open()`/`io287_close()` 记录每个节点的 open 计数，驱动可在 `open` 钩子里拒绝打开，`close` 钩子收到同一个 open type；未 started 的节点拒绝 open。
+- 新增 `io287_wait_for_service()`（带毫秒超时的 waitForService）和 IORegistry 平面：`io287_plane_root()`、`io287_first_child_of()`、`io287_next_sibling_of()` 分别遍历设备树平面与只含 started 节点的服务平面。
+- 每个 published 节点自动获得 `IOName`、`IOProviderClass`、`IOClass`、`IOUnit` 属性；属性槽扩到 16，PCI 节点原有的 vendor/device/class/revision/subsystem/compatible 保留。
+- 服务表 ABI 升到 v7，新增 open/close/wait_for_service/plane_root/first_child/next_sibling/parent/open_count；`io287_bridge.c` 注册 block、display、network、serial、input 五个客户端，并在 probe 后对每个匹配节点执行 open。
+- 新增 `kernel/personality/freebsd/io287_newbus.c`：nexus 下的 newbus 总线驱动 `io287bus`，identify 建 `io287bus0`，attach 用平面迭代器遍历 IO/287 树，为每个 PCI 功能创建 `device_t` 子设备，通过 `bus_set_resource()` 发布 BAR/IRQ，保存 vendor/device/class/revision/node ivar，最后交给 `bus_attach_children()`。该文件在 FreeBSD 15.1 VM 内用内核头文件编译通过，并与内核对象一起链接出 74 MB 的 `out/os5p.elf`（`LINK=0`，6 个重名符号由 `freebsd-link.sh` 改名）。
+- `make host-test`、默认内核构建与 QEMU 冒烟通过；`[io287] ... selftest PASS`。
+
+### 安装器能识别 SCSI 磁盘
+- 新增 Ring3 驱动 `apps/drivers/virtio_scsi.c`：现代 virtio-pci 传输（PCI capability 窗口 + `VIRTIO_F_VERSION_1`），控制/事件/请求三条队列，INQUIRY、READ CAPACITY(10)、READ(10)/WRITE(10)、SYNCHRONIZE CACHE(10)；UNIT ATTENTION 自动重试，flat-space LUN（byte0=1、byte1=target）。
+- 驱动服务把 virtio-scsi 目标接在 AHCI/NVMe/SD/IDE/USB 之后作为新的块磁盘类别，`fill_info()`、读写、flush 与安装器扫描都覆盖它。
+- QEMU `virtio-scsi-pci + scsi-hd` 实测串口出现 `[vscsi] disks 1`、`QEMU    QEMU HAR 1048576 sectors`，安装器磁盘列表显示 512 MiB SCSI 盘并完成安装。
+
+### 安装器改用 btrfs 根（规则 45）
+- 删除安装路径里的 ext4 格式化：`kernel/fs/install.c` 不再调用 `/bin/ext4fs`，新增 `kernel/fs/btrfs_install.c` 写出真实的 btrfs 根。
+- 根文件系统由 Fedora 45 的 `mkfs.btrfs` 生成：`tools/btrfs-host/build.sh` 用 vendored btrfs-progs 7.1 与仓库内的 uuid/blkid 最小垫片构建宿主 `mkfs.btrfs`/`btrfs`；`tools/btrfs-root.py` 生成 128 MiB、卷标 `ZHAOXUROOT` 的种子，抽取非零 4 KiB 块打包成 426 KB 的 `/boot/limine/ROOT.BTRFS`，并先用 `btrfs check` 验证。
+- 安装时把种子块写到 root 分区，再把主/64 MiB/256 GiB/1 TiB 超级块的 `total_bytes` 与 `dev_item.total_bytes`、以及 chunk tree 里的 DEV_ITEM 改成整个分区字节数（向下对齐 4 KiB）并重算 CRC-32C；这就是 `btrfs filesystem resize max` 在磁盘上记录的两个字段。安装后校验主超级块 magic、CRC 与 total_bytes。
+- 目标盘门槛从约 68 MiB 提高到约 163 MiB（ESP 最小 34 MiB + btrfs 种子 128 MiB），`out/target.img` 的 256 MiB 回归盘仍可用。
+- 实测：IDE 256 MiB 与 virtio-scsi 512 MiB 两种盘都完成安装；把 root 分区截出来跑 Fedora 的 `btrfs check` 输出 `no error found`，超级块 `_BHRfS_M`、`total_bytes` 等于对齐后的分区大小、`btrfs check` 无 WARNING；安装后的 IDE 盘经 Limine 启动进入 Aqua Desktop Environment。运行中的系统仍从 initramfs 启动、暂不挂载该 btrfs 根，内核 btrfs 挂载属于后续端口。
+
 ## 0.8.0 「Cedar」
 
 ### 0.8.0 交付范围（与镜像一致）

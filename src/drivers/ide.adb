@@ -90,6 +90,12 @@ package body Ide is
    function Inw (Port : Unsigned_16) return Unsigned_16
      with Import, Convention => C, External_Name => "inw_port";
 
+   function Pci_Read (Bus, Slot, Func, Off : Unsigned_32) return Unsigned_32
+     with Import, Convention => C, External_Name => "pci_config_read32";
+
+   procedure Pci_Write (Bus, Slot, Func, Off : Unsigned_32; Value : Unsigned_32)
+     with Import, Convention => C, External_Name => "pci_config_write32";
+
    --  memory helpers ------------------------------------------------------
 
    function Addr_Of (Value : Unsigned_64) return Address is
@@ -119,6 +125,7 @@ package body Ide is
    end record;
 
    G_Channels : array (0 .. 1) of Channel;
+   G_Pci_Ide  : Boolean := False;
 
    function Status (Ch : Channel) return Unsigned_8 is
    begin
@@ -334,14 +341,77 @@ package body Ide is
       end;
    end Identify_Drive;
 
+   --  Turn on I/O decode for every PCI IDE function.  VMware's PIIX4 lives
+   --  at function 1; a function-0-only scan never enables it.
+   procedure Enable_Legacy_Ide is
+      Id, Cls, Command : Unsigned_32;
+   begin
+      G_Pci_Ide := False;
+      for Bus in Unsigned_32 range 0 .. 255 loop
+         for Slot in Unsigned_32 range 0 .. 31 loop
+            for Func in Unsigned_32 range 0 .. 7 loop
+               Id := Pci_Read (Bus, Slot, Func, 16#00#);
+               if (Id and 16#FFFF#) = 16#FFFF# then
+                  exit when Func = 0;
+               else
+                  Cls := Pci_Read (Bus, Slot, Func, 16#08#);
+                  if (Cls / 16#1_0000_00#) = 16#01#
+                    and then ((Cls / 16#1_0000#) mod 256) = 16#01#
+                  then
+                     Command := Pci_Read (Bus, Slot, Func, 16#04#);
+                     Pci_Write (Bus, Slot, Func, 16#04#,
+                                (Command and 16#FFFF#) or 16#0005#);
+                     G_Pci_Ide := True;
+                  end if;
+               end if;
+            end loop;
+         end loop;
+      end loop;
+   end Enable_Legacy_Ide;
+
+   --  Pulse SRST so a drive that is still coming out of power-on shows a
+   --  stable signature.  Reading 0xFF once and giving up dropped both
+   --  VMware IDE disks whenever the probe ran before they were ready.
+   procedure Pulse_Reset (Ch : Channel) is
+      Dummy : Unsigned_8;
+   begin
+      Outb (Ch.Ctrl, 16#06#);
+      for I in 1 .. 256 loop
+         Dummy := Inb (Ch.Ctrl);
+      end loop;
+      Outb (Ch.Ctrl, 16#02#);
+      for I in 1 .. 256 loop
+         Dummy := Inb (Ch.Ctrl);
+      end loop;
+   end Pulse_Reset;
+
+   function Wait_Channel (Ch : Channel) return Boolean is
+      S   : Unsigned_8;
+      Saw : Boolean := False;
+   begin
+      for I in Integer range 1 .. 1_000_000 loop
+         S := Status (Ch);
+         if S /= 16#FF# then
+            Saw := True;
+         end if;
+         if Saw and then (S and St_Bsy) = 0 then
+            return True;
+         end if;
+         exit when not Saw and then I = 20_000;
+      end loop;
+      return False;
+   end Wait_Channel;
+
    procedure Probe_Channel (Ch : Channel) is
-      Sig : Unsigned_8;
       Is_Atapi : Boolean;
       Found : Boolean;
    begin
-      Sig := Inb (Ch.Ctrl);
-      if Sig = 16#FF# then
-         return; --  floating bus: no controller on this channel
+      if Inb (Ch.Base + R_Status) = 16#FF# and then not G_Pci_Ide then
+         return;
+      end if;
+      Pulse_Reset (Ch);
+      if not Wait_Channel (Ch) then
+         return;
       end if;
       for Unit in Unsigned_32 range 0 .. 1 loop
          Choose_Drive (Ch, Unit);
@@ -373,6 +443,7 @@ package body Ide is
       G_Channels :=
         ((Base => 16#1F0#, Ctrl => 16#3F6#, Active => True),
          (Base => 16#170#, Ctrl => 16#376#, Active => True));
+      Enable_Legacy_Ide;
       --  Drive records are rebuilt from scratch by Probe_Channel; the
       --  Lba48 flag defaults to False until IDENTIFY sets it.
       for C in 0 .. 1 loop

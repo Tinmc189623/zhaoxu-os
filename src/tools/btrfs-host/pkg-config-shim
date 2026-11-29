@@ -1,0 +1,20 @@
+#!/bin/sh
+# Zhaoxu OS - pkg-config wrapper for the hosted btrfs-progs build.
+#
+# configure asks pkg-config for uuid/blkid/zlib.  The first two are provided
+# by tools/btrfs-host as static archives, so answer those queries directly
+# and delegate everything else to the real pkg-config.
+all="$*"
+case "$all" in
+    *--exists*blkid*) exit 0 ;;
+    *--exists*uuid*) exit 0 ;;
+    *--exists*zlib*) exit 0 ;;
+    *--libs*--static*blkid*) echo "$BTRFS_HOST_DIR/libblkid.a"; exit 0 ;;
+    *--libs*--static*uuid*) echo "$BTRFS_HOST_DIR/libuuid.a"; exit 0 ;;
+    *--libs*--static*zlib*) echo -lz; exit 0 ;;
+    *--cflags*blkid*) echo "-I$BTRFS_HOST_DIR/include"; exit 0 ;;
+    *--cflags*uuid*) echo "-I$BTRFS_HOST_DIR/include"; exit 0 ;;
+esac
+real=$(command -v pkg-config 2>/dev/null || true)
+[ -n "$real" ] || real=/usr/bin/pkg-config
+exec "$real" "$@"

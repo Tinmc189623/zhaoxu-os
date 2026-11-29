@@ -1,0 +1,21 @@
+--- sys/kern/init_main.c	2026-06-12 14:36:47.000000000 +0800
++++ sys/kern/init_main.c	2026-11-27 14:04:16.745805322 +0800
+@@ -255,6 +255,8 @@
+  * (for instance, a scheduler, kernel profiler, or VM system) by object
+  * module.  Finally, it allows for optional "kernel threads".
+  */
++void (*zx_sysinit_hook)(unsigned int);
++
+ void
+ mi_startup(void)
+ {
+@@ -298,6 +300,9 @@
+ 		if (sip->subsystem > last)
+ 			BOOTTRACE_INIT("sysinit 0x%7x", sip->subsystem);
+ 
++		if (zx_sysinit_hook != NULL)
++			zx_sysinit_hook(sip->subsystem);
++
+ #if defined(VERBOSE_SYSINIT)
+ 		if (sip->subsystem != last && verbose_sysinit != 0) {
+ 			verbose = 1;

@@ -1,4 +1,4 @@
-/* Zhaoxu OS - block device facade over the Ring3 driver service. */
+/* Zhaoxu OS - block device facade over the per-driver Ring3 bundles. */
 #include <block.h>
 #include <dev.h>
 #include <types.h>

@@ -16,6 +16,7 @@ extern void pci_config_write32(u32 bus, u32 slot, u32 function, u32 offset,
 extern u64 pmm_alloc_page(void);
 extern void buffer_zero(void *destination, u32 bytes);
 extern void console_write(const char *text);
+extern u64 driver_map_phys(u64 physical, u64 size);
 
 #define NVME_QDEPTH 64u
 #define NVME_CMD_SIZE 64u
@@ -54,6 +55,40 @@ static char g_model[41];
 static int g_ready;
 static u64 g_bounce_phys;
 static u8 *g_bounce;
+
+/* Publish a PCI BAR as a pointer.  Addresses under 4 GiB are already
+ * identity-mapped; a higher BAR is mapped into this process. */
+static u64 map_controller(u64 bar, u64 bytes)
+{
+    u64 size = (bytes + 0xFFFu) & ~0xFFFull;
+    if (size < 0x1000u)
+        size = 0x1000u;
+    if (bar < 0x100000000ull && size <= 0x100000000ull - bar)
+        return bar;
+    return driver_map_phys(bar, size);
+}
+
+/* Size a memory BAR by the standard all-ones probe, then restore it. */
+static u64 bar_bytes(u32 bus, u32 slot, int is64)
+{
+    u32 low = pci_config_read32(bus, slot, 0, 0x10);
+    u32 high = is64 ? pci_config_read32(bus, slot, 0, 0x14) : 0;
+    pci_config_write32(bus, slot, 0, 0x10, 0xFFFFFFF0u);
+    if (is64)
+        pci_config_write32(bus, slot, 0, 0x14, 0xFFFFFFFFu);
+    u32 mask_low = pci_config_read32(bus, slot, 0, 0x10);
+    u32 mask_high = is64 ? pci_config_read32(bus, slot, 0, 0x14) : 0xFFFFFFFFu;
+    pci_config_write32(bus, slot, 0, 0x10, low);
+    if (is64)
+        pci_config_write32(bus, slot, 0, 0x14, high);
+    u64 mask = ((u64)mask_high << 32) | (mask_low & 0xFFFFFFF0u);
+    if (mask == 0 || mask == ~0ull)
+        return 0x4000u;
+    u64 size = ~mask + 1;
+    if (size < 0x2000u || size > 0x100000u)
+        return 0x4000u;
+    return size;
+}
 
 /* Read a 32-bit controller register. */
 static u32 reg_read32(u32 offset)
@@ -279,16 +314,29 @@ int nvme_init(void)
                 continue;
 
             u32 bar_low = pci_config_read32(bus, slot, 0, 0x10);
-            /* BAR0/1 must be a 64-bit memory BAR (type 0b100).  A 32-bit or
-             * I/O BAR would make the high half read a different register. */
-            if ((bar_low & 0x6u) != 0x4u)
+            /* I/O BARs are not the NVMe register window.  A 32-bit memory
+             * BAR (VMware's virtual NVMe) must not be treated as 64-bit, or
+             * the next dword is a different register and the device is
+             * skipped. */
+            if (bar_low & 0x1u)
                 continue;
-            bar = (u64)(bar_low & 0xFFFFFFF0u) |
-                  ((u64)pci_config_read32(bus, slot, 0, 0x14) << 32);
-            if (!bar || bar >= 0x100000000ull)
+            int is64 = (bar_low & 0x6u) == 0x4u;
+            bar = bar_low & 0xFFFFFFF0u;
+            if (is64)
+                bar |= (u64)pci_config_read32(bus, slot, 0, 0x14) << 32;
+            if (!bar)
                 continue;
             u32 command = pci_config_read32(bus, slot, 0, 4);
+            pci_config_write32(bus, slot, 0, 4, command & ~2u);
+            u64 bytes = bar_bytes(bus, slot, is64);
             pci_config_write32(bus, slot, 0, 4, command | 0x6);
+            u64 window = map_controller(bar, bytes);
+            if (!window) {
+                console_write("[nvme] BAR map failed\n");
+                bar = 0;
+                continue;
+            }
+            bar = window;
             found = (int)((bus << 8) | (slot << 3));
         }
     }
@@ -310,8 +358,10 @@ int nvme_init(void)
             break;
         }
     }
-    if (!disabled)
+    if (!disabled) {
+        console_write("[nvme] controller did not leave ready\n");
         return -1;
+    }
 
     g_admin.sq_phys = pmm_alloc_page();
     g_admin.cq_phys = pmm_alloc_page();
@@ -354,8 +404,10 @@ int nvme_init(void)
             break;
         }
     }
-    if (!ready)
+    if (!ready) {
+        console_write("[nvme] controller did not become ready\n");
         return -1;
+    }
 
     struct nvme_identify *identify_buffer =
         (struct nvme_identify *)(uintptr_t)pmm_alloc_page();

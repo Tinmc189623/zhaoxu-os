@@ -43,8 +43,11 @@ Yuanshuo: address spaces, processes, IPC, IRQ/MMIO grants, framebuffer mapping
   not include ZAF. See `src/zaf/README.md` for the file responsibility table.
 - `third_party/bash` is GNU bash 5.3; `tools/bash.rb` cross-builds it against
   newlib and the POSIX glue into `/bin/bash`.
-- `src/apps/drivers/` holds Ring3 driver services: AHCI, PS/2, mouse, RTC, serial; the kernel requests block I/O
-  through the shared pages in `kernel/include/dev.h`, and logs and input use shared rings.
+- `src/apps/drivers/` holds one Ring3 driver per file (AHCI, PS/2, mouse, NVMe,
+  virtio-scsi, Fusion-MPT, RTC, serial, ...); each builds its own
+  `/bin/drivers/<name>.udrv` bundle and gets its own channel from
+  `kernel/include/dev.h`.  The kernel routes block I/O to the owning driver's
+  channel, polls input rings by capability, and `serial.udrv` drains the log.
 - Application clients live in `src/user/` (such as `welcome_client.c` and `calc_client.c`), build into standalone
   `.zxe` files, depend only on Z64 and the client SDK, and do not include Aqua Desktop Environment internal headers.
 - Fonts (MiSans, MiSans Global, Inter) belong to the system: `libzos` loads them from `/mnt`,

@@ -50,6 +50,14 @@ program before glibc is attempted.
 
 ## btrfs
 
+Status 2026-11-27 (0.8.1): the installer now writes a real btrfs root.
+`tools/btrfs-host/build.sh` builds Fedora's pristine `btrfs-progs 7.1`
+(vendored tarball in `third_party/fedora/45/btrfs-progs`) for the host with
+small uuid/blkid shims, and `tools/btrfs-root.py` produces the 128 MiB
+`ZHAOXUROOT` seed that `kernel/fs/btrfs_install.c` expands to the partition.
+The runtime btrfs mount (the second piece below) is still the port; the
+installed system boots its initramfs and does not mount the new root yet.
+
 Two distinct pieces, both from the Fedora source RPMs:
 
 - **btrfs-progs** (userland: `mkfs.btrfs`, `btrfs`, `fsck.btrfs`,

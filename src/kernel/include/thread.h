@@ -3,7 +3,9 @@
 
 #include <types.h>
 
-#define MAX_THREADS 32
+/* One thread per driver process plus the desktop stack: 32 slots filled up
+ * once rule 60 split the driver bundles. */
+#define MAX_THREADS 64
 #define KERNEL_THREAD_STACK (16 * 1024)
 #define SCHED_QUANTUM_TICKS 10
 

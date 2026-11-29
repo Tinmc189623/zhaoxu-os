@@ -113,6 +113,11 @@ typedef unsigned long long u64;
 #define SYS_ACCESS           104
 #define SYS_READLINK         105
 #define SYS_LAST_ERROR       112
+#define SYS_ZXE_STUB_ALLOC   114
+#define SYS_ZXE_STUB_SEAL    115
+#define SYS_ZXE_DLOPEN       116
+#define SYS_ZXE_DLCLOSE      117
+#define SYS_CONSOLE_CLEAR    113
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
@@ -579,11 +584,24 @@ static inline long sys_memfd_phys(long fd, unsigned long index)
     return syscall3(SYS_MEMFD_PHYS, fd, index, 0);
 }
 
-/* Display service only: map a device MMIO BAR into the caller's address
- * space and return the user virtual address. */
+/* Trusted display and driver services: map a device MMIO BAR into the
+ * caller's address space and return the user virtual address. */
 static inline long sys_map_phys(unsigned long physical, unsigned long size)
 {
     return syscall3(SYS_MAP_PHYS, (long)physical, (long)size, 0);
+}
+
+/* ZXE v1.1 userland dynamic linker: executable stub pages.  Allocate RW,
+ * write the push/jmp stubs, then seal RX. */
+static inline long sys_zxe_stub_alloc(unsigned long pages)
+{
+    return syscall3(SYS_ZXE_STUB_ALLOC, (long)pages, 0, 0);
+}
+
+static inline long sys_zxe_stub_seal(unsigned long address,
+                                     unsigned long pages)
+{
+    return syscall3(SYS_ZXE_STUB_SEAL, (long)address, (long)pages, 0);
 }
 
 static inline void sys_exit(int status)
@@ -920,6 +938,12 @@ enum user_console_color {
 static inline long sys_console_color(unsigned long fg, unsigned long bg)
 {
     return syscall3(SYS_CONSOLE_COLOR, (long)fg, (long)bg, 0);
+}
+
+/* Clear the text console and home its cursor (the setup disc's fbcon). */
+static inline long sys_console_clear(void)
+{
+    return syscall3(SYS_CONSOLE_CLEAR, 0, 0, 0);
 }
 
 /* Create a pseudo-terminal pair: fds = {master_read, slave_write,
