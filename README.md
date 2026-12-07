@@ -10,41 +10,44 @@ OS_5P · Aqua Desktop Environment · Limine · ZXE v1
 
 [OSHub](https://oshub.org/projects/zhaoxu-os) · [GitHub](https://github.com/Tinmc189623/zhaoxu-os) · [GitCode](https://gitcode.com/2503_94276351/zhaoxu-os)
 
-**Current version: 0.8.1 「Cedar」, kernel 0.8.2, build 2026-11-28**. Version history in [CHANGELOG.md](CHANGELOG.md)
+**Current version: 0.8.2 「Cedar」, kernel 0.8.3, build 2026-12-03**. Version history in [CHANGELOG.md](CHANGELOG.md)
 
 </div>
 
 ---
 
-Zhaoxu OS boots through **Limine** on UEFI and legacy BIOS from a single hybrid ISO. **OS_5P** is the hybrid kernel: **Yuanshuo** (the C microkernel core), **IO/287** (the in-kernel device framework) and the **FreeBSD BSD layer**. In the installed system, hardware drivers, the **Aqua Desktop Environment**, **Desktop Window Compositor** and **Desktop Window Manager** all run in Ring 3. Applications are **ZXE v1** executables using the **Z64 1.0** system interface. The 0.8.1 ISO is a setup disc and never starts that desktop.
+Zhaoxu OS boots through **Limine** on UEFI and legacy BIOS from a single hybrid ISO. **OS_5P** is the hybrid kernel: **Yuanshuo** (the C microkernel core), **IO/287** (the in-kernel device framework) and the **FreeBSD BSD layer**. In the installed system, hardware drivers, the **Aqua Desktop Environment**, **Desktop Window Compositor** and **Desktop Window Manager** all run in Ring 3. Applications are **ZXE v1.1** executables using the **Z64 1.0** system interface. The ISO is a setup disc and never starts that desktop.
 
-## Release 0.8.1
+## Release 0.8.2
 
-0.8.1 is a **text-mode setup disc**. It installs a btrfs-rooted system, and that installed system — not the ISO — boots the Aqua Desktop Environment from its ESP. Everything below describes this release as shipped; features that only exist as source in the tree are listed separately.
+0.8.2 extends the program interface: ZXE v1.1 dynamic loading, the full Linux-style syscall surface through `int 0x80`, a working software OpenGL 1.1 fixed-function pipeline, GBM buffer management, a fuller Wayland core server, and an ACPI Ring3 driver. The setup disc, btrfs install path, Aqua desktop and Ring3 driver model from 0.8.1 are unchanged.
 
-**What the ISO does**
+**Program interface**
 
-- The Limine menu has one entry, `Install` (`timeout: 1`, no branding text). The kernel plays the boot animation, then runs the installer on an 80x25 framebuffer text console; the ISO never starts the compositor or the desktop.
-- The installer writes MBR or GPT, formats a FAT32 ESP (`ZHAOXUEFI`), an optional FAT32 `ZHAOXUDATA`, and the btrfs `ZHAOXUROOT` from an embedded Fedora 45 `mkfs.btrfs` seed; the ESP carries `/boot/limine/KERNEL.ELF`, `MiSans.ttf` and `WALL.RGB` because Limine 12 has no btrfs driver. Disk scan covers AHCI, IDE, NVMe, SD/MMC, USB mass storage, virtio-scsi and LSI Fusion-MPT (VMware lsilogic, QEMU mptsas1068).
-- After installation, the installed ESP menu entry (named `Start`) boots that ESP's kernel and the desktop from the installed initramfs. Aqua ships inside the initramfs; the setup medium itself does not launch it.
-- The initramfs carries `/bin/csh` (tcsh 6.24.16, built from the pristine tarball by `tools/csh.py`) as the default shell; bash 5.3 stays at `/bin/bash`. The port builds and is packaged, but there is no boot log for it in the tree yet.
-- The installer scans AHCI, IDE, NVMe, SD/MMC, USB mass storage, **virtio-scsi** and **LSI Fusion-MPT** disks. The virtio path is the modern virtio-pci transport with control/event/request queues, INQUIRY, READ CAPACITY(10), READ/WRITE(10) and SYNCHRONIZE CACHE(10); the MPT path covers VMware lsilogic (53C1030) and QEMU mptsas1068 with the same request/reply FIFO. QEMU's `scsi-hd` appears as a normal block disk on either HBA.
-- The root volume is **btrfs**, not ext4: `tools/btrfs-root.py` builds a 128 MiB `ZHAOXUROOT` seed with Fedora 45's `mkfs.btrfs`, verifies it with `btrfs check`, and packs the non-zero blocks into `/boot/limine/ROOT.BTRFS`. The installer expands it to the partition and raises the superblock and chunk-tree device sizes to the partition size (4 KiB aligned); a host `btrfs check` on the installed partition reports `no error found`.
-- **IO/287** exposes the v8 ABI (open/close, waitForService, registry planes, IOKit properties, kext driver registration) and a nexus-attached newbus bridge, `io287_newbus.c`, which creates `device_t` children with BAR/IRQ resources and typed ivars when FreeBSD newbus runs.
-- **OS_5P kexts** are loadable: `kernel/kext/loader.c` maps an ELF64 payload from a `<name>.kext` bundle into one fixed 16 MiB slot, hands it `struct kext_env` and lets it register `io287_driver` families through IO/287. `KEXT_BOOT_TEST=1` proves it at boot with `/lib/kext/selftest.kext` (`[kext] selftest PASS`).
-- The **kernel** implements ABI 85–105 and 112: brk, anonymous mmap/munmap/mprotect/madvise, per-thread `arch_prctl` FS base, futex, signals (Linux rt_sigframe layout), gettid/exit_group/set_tid_address, prlimit, getrandom, clock_gettime, uname, access and `last_error`. That is the kernel side only: no glibc ships in the image, and the release build keeps `ABI_BOOT_TEST=0`, so the ISO never runs the regression programs in `user/`.
-- The initial user stack carries a default envp and an auxv (ELF loader), and the setup disc shows the same animation before the text console takes over.
+- **ZXE v1.1** adds soname, rpath, interpreter and per-symbol minor-version tables. `tools/zxe-pack.py` writes them, `tools/zxe-check.py` validates them, `kernel/proc/zxe_loader.c` enforces them, and `user/ld-zxe/` is the Ring3 dynamic linker; `dlopen`/`dlsym`/`dlclose` are exercised by `/data/ZTESTDL.ZXE`.
+- **`int 0x80` surface 0-187** in `kernel/proc/syscall.c`; calls 0-85 keep the legacy `-1`/`last_error` convention, 86 and up return `-errno`. The Linux ABI batches (118-146 and 148-187) add `openat`/`statx`, directory and vector I/O, `ppoll`/`epoll_pwait`, `clone` threads, positional I/O, `sendfile`, affinity, signal waits, `sysinfo`, `umask`, `fchdir`, `clock_nanosleep` and the scheduler/nice queries. `ABI_BOOT_TEST=1` runs `LINUX_ABI_TEST`, `LINUX_ABI2_TEST` and `CLONE_TEST` at boot.
+- **Descriptors** are per process (VFS 3-34, zfd objects from 64), `fork` copies the table, `pipe` is a 64 KiB ring, and `memfd` grows on a positional write past EOF.
+
+**Graphics**
+
+- **OpenGL 1.1** (`user/lib/opengl`) now covers display lists, client vertex arrays, `glDrawArrays`/`glDrawElements`, linear/exp/exp2 fog, polygon fill/line/point modes, polygon offset, point/line sizes, depth/colour masks, depth range, `glTexSubImage2D`, the `glGet*`/`glIs*` queries and the vector/byte entry points, besides the existing matrices, lighting, textures, blending and scissor. `GL_BOOT_TEST=1` renders and reads back each feature.
+- **GBM** (`user/lib/gbm`) allocates memfd-backed buffers with map/unmap, descriptor export and a three-buffer surface swap chain; `GBM_BOOT_TEST=1` covers create, map, write, read-back and front-buffer locking.
+- **Wayland** (`apps/wayland`) speaks the core protocol, xdg-shell and `wl_shm` over AF_UNIX/SCM_RIGHTS: pool mapping with `resize`/`destroy`, buffer release, frame callbacks, `xdg_wm_base.pong`, `ack_configure`, regions and title/app-id, with the client window composited into the double-buffered KMS scanout.
+- **Vulkan 1.0** remains the software ICD with a SPIR-V interpreter and CPU rasterizer (`VK_BOOT_TEST=1`); WSI/swapchain is still absent.
+
+**Drivers and OS_5P**
+
+- **ACPI** is now a real Ring3 bundle (`drivers/acpi.adb` + `apps/drivers/acpi_main.c`): it parses RSDP/RSDT/XSDT/FADT and the DSDT `_S5`, logs the DMAR address, and exposes FADT-based poweroff/reset entry points (`acpi_poweroff`/`acpi_reboot`). The installer's restart still uses the keyboard-controller reset path.
+- **AHCI** stays a single bundle with per-port DMA, IDENTIFY, READ/WRITE (DMA and FIS) and FLUSH; the installer and `/media` use it like the other block drivers.
+- The **OS_5P image** (`make os5p-iso`, `out/os5p.elf`) links Yuanshuo, IO/287 and the FreeBSD 15.1 VFS/TCP/cdev/pf/NFS object set; the default `KERNEL.ELF` still boots the self-contained core.
 
 **Not part of this release**
 
-These names appear in the tree, the plans or the history, but they are not components of the 0.8.1 image; do not treat the release as providing them:
-
-- **FreeBSD personality / OS_5P runtime.** Only the M2 seams are wired. `FREEBSD_PERSONALITY` is off by default; when enabled, `personality_start()` stores the boot info and returns, the FreeBSD entry is a weak symbol, and `mi_startup` is never reached. VFS, TCP/IP, cdev, pf and NFS are not FreeBSD implementations at runtime.
-- **IO/287 runtime.** IO/287 exists (`kernel/io287`, `io287_` symbols) and exposes the IOKit-shaped registry, matching, open/close, power and kext-driver registration APIs over ABI v8; the FreeBSD newbus bridge (`io287_newbus.c`) is linked into the combined OS_5P image. The default image still parks the personality before `mi_startup()`, so FreeBSD does not run the device framework at boot yet.
-- **btrfs runtime.** The installer writes a real btrfs root (Fedora 45 `mkfs.btrfs` seed, grown to the partition size, verified with `btrfs check` on the host). The installed system still boots from its initramfs and does not mount that root; the in-kernel btrfs filesystem port (`third_party/fedora/45/kernel/fs/btrfs`) is vendored but not built into the VFS provider yet.
-- **glibc 2.44.** The port skeleton (`third_party/glibc-port`, `tools/glibc.py`) and the cross toolchain scripts exist, but glibc's sources are not in the tree, its static build is incomplete, and no glibc is in the image.
-- **Cross toolchain in the build.** `tools/binutils.py` and `tools/gcc.py` build `x86_64-zhaoxu` binutils/GCC out of tree; the default `make` does not use them and still links the kernel with the host freestanding clang/`ld.lld`.
-- **Networking and audio.** `/bin/drivers/e1000.udrv` and `/bin/drivers/hda.udrv` initialise their hardware, but kernel sockets accept `AF_UNIX` only, no IP stack is connected, `hda_play()` has no caller, and input is PS/2.
+- **Mesa.** Mesa 25.3.6 is the intended OpenGL implementation for stock GL applications, but the glibc 2.44 port (`third_party/glibc-port`, `tools/glibc.py`) does not build to `libc.a` yet (NPTL and the netdeps are incomplete), so no Mesa or glibc binary is in the image. The software OpenGL in `user/lib/opengl` is what ships.
+- **FreeBSD personality at boot.** `os5p.elf` links the BSD object set, but the default image parks the personality before `mi_startup`; the plain kernel does not yet run FreeBSD's VFS/TCP as its provider.
+- **btrfs runtime.** The installer writes a real btrfs root and the host `btrfs check` passes, but the installed system still boots from its initramfs.
+- **Networking and audio.** `e1000.udrv` and `hda.udrv` initialise hardware; kernel sockets are `AF_UNIX` only and `hda_play()` has no caller.
+- **Symlinks and interval timers.** The transitional VFS has no symlink nodes (`symlinkat` ENOSYS) and there is no `setitimer`.
 
 ## Platform
 

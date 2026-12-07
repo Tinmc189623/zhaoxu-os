@@ -117,6 +117,78 @@ typedef unsigned long long u64;
 #define SYS_ZXE_STUB_SEAL    115
 #define SYS_ZXE_DLOPEN       116
 #define SYS_ZXE_DLCLOSE      117
+/* Linux ABI batch (kernel/proc/linux_abi.c). */
+#define SYS_OPENAT           118
+#define SYS_NEWFSTATAT       119
+#define SYS_FSTAT            120
+#define SYS_GETDENTS64       121
+#define SYS_READV            122
+#define SYS_WRITEV           123
+#define SYS_PPOLL            124
+#define SYS_SCHED_YIELD      125
+#define SYS_GETCWD           126
+#define SYS_CHDIR            127
+#define SYS_GETUID           128
+#define SYS_GETEUID          129
+#define SYS_GETGID           130
+#define SYS_GETEGID          131
+#define SYS_NANOSLEEP        132
+#define SYS_CLOCK_GETRES     133
+#define SYS_MREMAP           134
+#define SYS_PRCTL            135
+#define SYS_SIGALTSTACK      136
+#define SYS_UNLINKAT         137
+#define SYS_MKDIRAT          138
+#define SYS_RENAMEAT         139
+#define SYS_FACCESSAT        140
+#define SYS_DUP3             141
+#define SYS_PIPE2            142
+#define SYS_WAIT4            143
+#define SYS_GETPGID          144
+#define SYS_SETPGID          145
+#define SYS_SETSID           146
+#define SYS_CLONE            147
+/* Linux ABI second batch (kernel/proc/linux_abi2.c). */
+#define SYS_STATX            148
+#define SYS_UTIMENSAT        149
+#define SYS_FCHMOD           150
+#define SYS_FCHMODAT         151
+#define SYS_READLINKAT       152
+#define SYS_SYMLINKAT        153
+#define SYS_SENDFILE         154
+#define SYS_GETTIMEOFDAY     155
+#define SYS_GETRUSAGE        156
+#define SYS_SCHED_GETAFFINITY 157
+#define SYS_SCHED_SETAFFINITY 158
+#define SYS_EPOLL_PWAIT      159
+#define SYS_RT_SIGPENDING    160
+#define SYS_RT_SIGSUSPEND    161
+#define SYS_RT_SIGTIMEDWAIT  162
+#define SYS_FALLOCATE        163
+#define SYS_OPENAT2          164
+#define SYS_FSTATFS          165
+#define SYS_STATFS           166
+#define SYS_UMASK            167
+#define SYS_FCHDIR           168
+#define SYS_FSYNC            169
+#define SYS_FDATASYNC        170
+#define SYS_MSYNC            171
+#define SYS_MLOCK            172
+#define SYS_MUNLOCK          173
+#define SYS_MINCORE          174
+#define SYS_PREAD64          175
+#define SYS_PWRITE64         176
+#define SYS_PREADV           177
+#define SYS_PWRITEV          178
+#define SYS_TIMES            179
+#define SYS_GETCPU           180
+#define SYS_SCHED_GETPARAM   181
+#define SYS_SCHED_GETSCHEDULER 182
+#define SYS_GETPRIORITY      183
+#define SYS_SETPRIORITY      184
+#define SYS_CLOCK_NANOSLEEP  185
+#define SYS_SYSINFO          186
+#define SYS_RT_TGSIGQUEUEINFO 187
 #define SYS_CONSOLE_CLEAR    113
 
 #define CLOCK_REALTIME  0
@@ -275,6 +347,137 @@ struct zos_timespec {
     long long nanoseconds;
 };
 
+/* Linux x86_64 struct stat (144 bytes); the kernel writes this layout. */
+struct zos_stat {
+    unsigned long device;
+    unsigned long inode;
+    unsigned long nlink;
+    unsigned int mode;
+    unsigned int uid;
+    unsigned int gid;
+    unsigned int pad0;
+    unsigned long rdev;
+    long long size;
+    long long blksize;
+    long long blocks;
+    long long atime_seconds;
+    long long atime_nanoseconds;
+    long long mtime_seconds;
+    long long mtime_nanoseconds;
+    long long ctime_seconds;
+    long long ctime_nanoseconds;
+    long long reserved[3];
+};
+
+struct zos_iovec {
+    unsigned long base;
+    unsigned long length;
+};
+
+/* statx UAPI (Linux x86_64 layout, 256 bytes). */
+struct zos_statx_timestamp {
+    long long seconds;
+    unsigned int nanoseconds;
+    int reserved;
+};
+
+struct zos_statx {
+    unsigned int mask;
+    unsigned int blksize;
+    unsigned long attributes;
+    unsigned int nlink;
+    unsigned int uid;
+    unsigned int gid;
+    unsigned short mode;
+    unsigned short spare0;
+    unsigned long inode;
+    unsigned long size;
+    unsigned long blocks;
+    unsigned long attributes_mask;
+    struct zos_statx_timestamp atime;
+    struct zos_statx_timestamp btime;
+    struct zos_statx_timestamp ctime;
+    struct zos_statx_timestamp mtime;
+    unsigned int rdev_major;
+    unsigned int rdev_minor;
+    unsigned int dev_major;
+    unsigned int dev_minor;
+    unsigned long spare2[14];
+};
+
+struct zos_timeval {
+    long long seconds;
+    long long microseconds;
+};
+
+struct zos_open_how {
+    unsigned long flags;
+    unsigned long mode;
+    unsigned long resolve;
+};
+
+struct zos_statfs {
+    long long type;
+    long long block_size;
+    unsigned long blocks;
+    unsigned long blocks_free;
+    unsigned long blocks_available;
+    unsigned long files;
+    unsigned long files_free;
+    int fsid[2];
+    long long name_length;
+    long long fragment_size;
+    long long flags;
+    long long spare[4];
+};
+
+/* sysinfo UAPI (104 bytes on x86_64). */
+struct zos_sysinfo {
+    long long uptime;
+    unsigned long loads[3];
+    unsigned long totalram;
+    unsigned long freeram;
+    unsigned long sharedram;
+    unsigned long bufferram;
+    unsigned long totalswap;
+    unsigned long freeswap;
+    unsigned short procs;
+    unsigned short pad;
+    unsigned long totalhigh;
+    unsigned long freehigh;
+    unsigned int mem_unit;
+};
+
+struct zos_tms {
+    long long utime;
+    long long stime;
+    long long cutime;
+    long long cstime;
+};
+
+struct zos_stack {
+    unsigned long sp;
+    int flags;
+    unsigned int pad;
+    unsigned long size;
+};
+
+struct zos_linux_dirent64 {
+    unsigned long inode;
+    long long offset;
+    unsigned short record_length;
+    unsigned char type;
+    char name[];
+} __attribute__((packed));
+
+#define AT_FDCWD (-100)
+#define AT_REMOVEDIR 0x200
+#define AT_EMPTY_PATH 0x1000
+#define DT_DIR 4
+#define DT_REG 8
+
+#define WNOHANG 1
+
 struct zos_itimerspec {
     struct zos_timespec interval;
     struct zos_timespec value;
@@ -329,6 +532,21 @@ static inline long syscall5(long number, long a, long b, long c, long d,
     __asm__ volatile("int $0x80"
                      : "=a"(result)
                      : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+static inline long syscall6(long number, long a, long b, long c, long d,
+                            long e, long f)
+{
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    long result;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8),
+                       "r"(r9)
                      : "rcx", "r11", "memory");
     return result;
 }
@@ -824,6 +1042,411 @@ static inline long sys_readlink(const char *path, char *buffer,
 static inline long sys_getrlimit(int resource, struct zos_rlimit64 *limit)
 {
     return syscall3(SYS_GETRLIMIT, resource, (long)limit, 0);
+}
+
+/* ---- Linux ABI batch (118-146) ---- */
+
+static inline long sys_openat(int dirfd, const char *path, int flags,
+                              int mode)
+{
+    return syscall4(SYS_OPENAT, dirfd, (long)path, flags, mode);
+}
+
+static inline long sys_newfstatat(int dirfd, const char *path,
+                                  struct zos_stat *stat, int flags)
+{
+    return syscall4(SYS_NEWFSTATAT, dirfd, (long)path, (long)stat, flags);
+}
+
+static inline long sys_fstat(int fd, struct zos_stat *stat)
+{
+    return syscall3(SYS_FSTAT, fd, (long)stat, 0);
+}
+
+static inline long sys_getdents64(int fd, void *buffer, unsigned long count)
+{
+    return syscall3(SYS_GETDENTS64, fd, (long)buffer, (long)count);
+}
+
+static inline long sys_readv(int fd, const struct zos_iovec *vectors,
+                             int count)
+{
+    return syscall3(SYS_READV, fd, (long)vectors, count);
+}
+
+static inline long sys_writev(int fd, const struct zos_iovec *vectors,
+                              int count)
+{
+    return syscall3(SYS_WRITEV, fd, (long)vectors, count);
+}
+
+static inline long sys_ppoll(struct pollfd *fds, unsigned long count,
+                             const struct zos_timespec *timeout,
+                             const unsigned long *sigmask,
+                             unsigned long sigsetsize)
+{
+    return syscall5(SYS_PPOLL, (long)fds, (long)count, (long)timeout,
+                    (long)sigmask, (long)sigsetsize);
+}
+
+static inline long sys_sched_yield(void)
+{
+    return syscall3(SYS_SCHED_YIELD, 0, 0, 0);
+}
+
+static inline long sys_getcwd(char *buffer, unsigned long capacity)
+{
+    return syscall3(SYS_GETCWD, (long)buffer, (long)capacity, 0);
+}
+
+static inline long sys_chdir(const char *path)
+{
+    return syscall3(SYS_CHDIR, (long)path, 0, 0);
+}
+
+static inline long sys_getuid(void)
+{
+    return syscall3(SYS_GETUID, 0, 0, 0);
+}
+
+static inline long sys_geteuid(void)
+{
+    return syscall3(SYS_GETEUID, 0, 0, 0);
+}
+
+static inline long sys_getgid(void)
+{
+    return syscall3(SYS_GETGID, 0, 0, 0);
+}
+
+static inline long sys_getegid(void)
+{
+    return syscall3(SYS_GETEGID, 0, 0, 0);
+}
+
+static inline long sys_nanosleep(const struct zos_timespec *request,
+                                 struct zos_timespec *remain)
+{
+    return syscall3(SYS_NANOSLEEP, (long)request, (long)remain, 0);
+}
+
+static inline long sys_clock_getres(int clock_id, struct zos_timespec *time)
+{
+    return syscall3(SYS_CLOCK_GETRES, clock_id, (long)time, 0);
+}
+
+static inline long sys_mremap(unsigned long old_address,
+                              unsigned long old_size,
+                              unsigned long new_size, int flags,
+                              unsigned long new_address)
+{
+    return syscall5(SYS_MREMAP, (long)old_address, (long)old_size,
+                    (long)new_size, flags, (long)new_address);
+}
+
+static inline long sys_prctl(int option, unsigned long arg2,
+                             unsigned long arg3, unsigned long arg4,
+                             unsigned long arg5)
+{
+    return syscall5(SYS_PRCTL, option, (long)arg2, (long)arg3,
+                    (long)arg4, (long)arg5);
+}
+
+static inline long sys_sigaltstack(const struct zos_stack *new_stack,
+                                   struct zos_stack *old_stack)
+{
+    return syscall3(SYS_SIGALTSTACK, (long)new_stack, (long)old_stack, 0);
+}
+
+static inline long sys_unlinkat(int dirfd, const char *path, int flags)
+{
+    return syscall3(SYS_UNLINKAT, dirfd, (long)path, flags);
+}
+
+static inline long sys_mkdirat(int dirfd, const char *path, int mode)
+{
+    return syscall3(SYS_MKDIRAT, dirfd, (long)path, mode);
+}
+
+static inline long sys_renameat(int old_dirfd, const char *old_path,
+                                int new_dirfd, const char *new_path)
+{
+    return syscall4(SYS_RENAMEAT, old_dirfd, (long)old_path, new_dirfd,
+                    (long)new_path);
+}
+
+static inline long sys_faccessat(int dirfd, const char *path, int mode,
+                                 int flags)
+{
+    return syscall4(SYS_FACCESSAT, dirfd, (long)path, mode, flags);
+}
+
+static inline long sys_dup3(int oldfd, int newfd, int flags)
+{
+    return syscall3(SYS_DUP3, oldfd, newfd, flags);
+}
+
+static inline long sys_pipe2(int *fds, int flags)
+{
+    return syscall3(SYS_PIPE2, (long)fds, flags, 0);
+}
+
+static inline long sys_wait4(int pid, int *status, int options,
+                             void *usage)
+{
+    return syscall4(SYS_WAIT4, pid, (long)status, options, (long)usage);
+}
+
+static inline long sys_getpgid(int pid)
+{
+    return syscall3(SYS_GETPGID, pid, 0, 0);
+}
+
+static inline long sys_setpgid(int pid, int group)
+{
+    return syscall3(SYS_SETPGID, pid, group, 0);
+}
+
+static inline long sys_setsid(void)
+{
+    return syscall3(SYS_SETSID, 0, 0, 0);
+}
+
+/* ---- Linux ABI second batch (148-188) ---- */
+
+static inline long sys_statx(int dirfd, const char *path, int flags,
+                             unsigned int mask, struct zos_statx *buffer)
+{
+    return syscall5(SYS_STATX, dirfd, (long)path, flags, mask,
+                    (long)buffer);
+}
+
+static inline long sys_utimensat(int dirfd, const char *path,
+                                 const struct zos_timespec times[2],
+                                 int flags)
+{
+    return syscall4(SYS_UTIMENSAT, dirfd, (long)path, (long)times, flags);
+}
+
+static inline long sys_fchmod(int fd, int mode)
+{
+    return syscall3(SYS_FCHMOD, fd, mode, 0);
+}
+
+static inline long sys_fchmodat(int dirfd, const char *path, int mode,
+                                int flags)
+{
+    return syscall4(SYS_FCHMODAT, dirfd, (long)path, mode, flags);
+}
+
+static inline long sys_readlinkat(int dirfd, const char *path, char *buffer,
+                                  unsigned long capacity)
+{
+    return syscall4(SYS_READLINKAT, dirfd, (long)path, (long)buffer,
+                    (long)capacity);
+}
+
+static inline long sys_symlinkat(const char *target, int dirfd,
+                                 const char *link_path)
+{
+    return syscall3(SYS_SYMLINKAT, (long)target, dirfd, (long)link_path);
+}
+
+static inline long sys_sendfile(int out_fd, int in_fd, unsigned long *offset,
+                                unsigned long count)
+{
+    return syscall4(SYS_SENDFILE, out_fd, in_fd, (long)offset,
+                    (long)count);
+}
+
+static inline long sys_gettimeofday(struct zos_timeval *time, void *timezone)
+{
+    return syscall3(SYS_GETTIMEOFDAY, (long)time, (long)timezone, 0);
+}
+
+static inline long sys_getrusage(int who, void *usage)
+{
+    return syscall3(SYS_GETRUSAGE, who, (long)usage, 0);
+}
+
+static inline long sys_sched_getaffinity(int pid, unsigned long size,
+                                         void *mask)
+{
+    return syscall4(SYS_SCHED_GETAFFINITY, pid, (long)size, (long)mask, 0);
+}
+
+static inline long sys_sched_setaffinity(int pid, unsigned long size,
+                                         const void *mask)
+{
+    return syscall4(SYS_SCHED_SETAFFINITY, pid, (long)size, (long)mask, 0);
+}
+
+static inline long sys_epoll_pwait(int epfd, void *events, int max_events,
+                                   int timeout, const void *sigmask,
+                                   unsigned long sigsetsize)
+{
+    return syscall6(SYS_EPOLL_PWAIT, epfd, (long)events, max_events, timeout,
+                    (long)sigmask, (long)sigsetsize);
+}
+
+static inline long sys_rt_sigpending(void *set, unsigned long size)
+{
+    return syscall3(SYS_RT_SIGPENDING, (long)set, (long)size, 0);
+}
+
+static inline long sys_rt_sigsuspend(const void *set, unsigned long size)
+{
+    return syscall3(SYS_RT_SIGSUSPEND, (long)set, (long)size, 0);
+}
+
+static inline long sys_rt_sigtimedwait(const void *set, void *info,
+                                       const struct zos_timespec *timeout,
+                                       unsigned long size)
+{
+    return syscall4(SYS_RT_SIGTIMEDWAIT, (long)set, (long)info,
+                    (long)timeout, (long)size);
+}
+
+static inline long sys_fallocate(int fd, int mode, unsigned long offset,
+                                 unsigned long length)
+{
+    return syscall4(SYS_FALLOCATE, fd, mode, (long)offset, (long)length);
+}
+
+static inline long sys_openat2(int dirfd, const char *path,
+                               const struct zos_open_how *how,
+                               unsigned long how_size)
+{
+    return syscall4(SYS_OPENAT2, dirfd, (long)path, (long)how,
+                    (long)how_size);
+}
+
+static inline long sys_fstatfs(int fd, struct zos_statfs *buffer)
+{
+    return syscall3(SYS_FSTATFS, fd, (long)buffer, 0);
+}
+
+static inline long sys_statfs(const char *path, struct zos_statfs *buffer)
+{
+    return syscall3(SYS_STATFS, (long)path, (long)buffer, 0);
+}
+
+static inline long sys_umask(int mask)
+{
+    return syscall3(SYS_UMASK, mask, 0, 0);
+}
+
+static inline long sys_fchdir(int fd)
+{
+    return syscall3(SYS_FCHDIR, fd, 0, 0);
+}
+
+static inline long sys_fsync(int fd)
+{
+    return syscall3(SYS_FSYNC, fd, 0, 0);
+}
+
+static inline long sys_fdatasync(int fd)
+{
+    return syscall3(SYS_FDATASYNC, fd, 0, 0);
+}
+
+static inline long sys_msync(unsigned long address, unsigned long length,
+                             int flags)
+{
+    return syscall3(SYS_MSYNC, (long)address, (long)length, flags);
+}
+
+static inline long sys_mlock(const void *address, unsigned long length)
+{
+    return syscall3(SYS_MLOCK, (long)address, (long)length, 0);
+}
+
+static inline long sys_munlock(const void *address, unsigned long length)
+{
+    return syscall3(SYS_MUNLOCK, (long)address, (long)length, 0);
+}
+
+static inline long sys_mincore(unsigned long address, unsigned long length,
+                               unsigned char *vector)
+{
+    return syscall3(SYS_MINCORE, (long)address, (long)length, (long)vector);
+}
+
+static inline long sys_pread64(int fd, void *buffer, unsigned long count,
+                               unsigned long offset)
+{
+    return syscall5(SYS_PREAD64, fd, (long)buffer, (long)count, (long)offset,
+                    0);
+}
+
+static inline long sys_pwrite64(int fd, const void *buffer,
+                                unsigned long count, unsigned long offset)
+{
+    return syscall5(SYS_PWRITE64, fd, (long)buffer, (long)count, (long)offset,
+                    0);
+}
+
+static inline long sys_preadv(int fd, const struct iovec *iovecs, int count,
+                              unsigned long offset)
+{
+    return syscall4(SYS_PREADV, fd, (long)iovecs, count, (long)offset);
+}
+
+static inline long sys_pwritev(int fd, const struct iovec *iovecs, int count,
+                               unsigned long offset)
+{
+    return syscall4(SYS_PWRITEV, fd, (long)iovecs, count, (long)offset);
+}
+
+static inline long sys_times(struct zos_tms *tms)
+{
+    return syscall3(SYS_TIMES, (long)tms, 0, 0);
+}
+
+static inline long sys_getcpu(unsigned int *cpu, unsigned int *node,
+                              void *cache)
+{
+    return syscall3(SYS_GETCPU, (long)cpu, (long)node, (long)cache);
+}
+
+static inline long sys_sched_getparam(int pid, int *priority)
+{
+    return syscall3(SYS_SCHED_GETPARAM, pid, (long)priority, 0);
+}
+
+static inline long sys_sched_getscheduler(int pid)
+{
+    return syscall3(SYS_SCHED_GETSCHEDULER, pid, 0, 0);
+}
+
+static inline long sys_getpriority(int which, int who)
+{
+    return syscall3(SYS_GETPRIORITY, which, who, 0);
+}
+
+static inline long sys_setpriority(int which, int who, int value)
+{
+    return syscall3(SYS_SETPRIORITY, which, who, value);
+}
+
+static inline long sys_clock_nanosleep(int clock_id, int flags,
+                                       const struct zos_timespec *request,
+                                       struct zos_timespec *remain)
+{
+    return syscall4(SYS_CLOCK_NANOSLEEP, clock_id, flags, (long)request,
+                    (long)remain);
+}
+
+static inline long sys_sysinfo(struct zos_sysinfo *info)
+{
+    return syscall3(SYS_SYSINFO, (long)info, 0, 0);
+}
+
+static inline long sys_rt_tgsigqueueinfo(int tgid, int tid, int signal,
+                                         const void *info)
+{
+    return syscall4(SYS_RT_TGSIGQUEUEINFO, tgid, tid, signal, (long)info);
 }
 
 /* Consume the errno recorded for the previous legacy (0-85) syscall. */

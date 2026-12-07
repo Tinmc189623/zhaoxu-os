@@ -113,6 +113,13 @@ long process_fork(struct interrupt_frame *frame)
     child->brk_start = parent->brk_start;
     child->brk_current = parent->brk_current;
     child->brk_limit = parent->brk_limit;
+    /* fork() duplicates the descriptor table and the working directory. */
+    memcpy(child->vfs_files, parent->vfs_files, sizeof(child->vfs_files));
+    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
+    memcpy(child->name, parent->name, sizeof(child->name));
+    child->altstack_sp = parent->altstack_sp;
+    child->altstack_size = parent->altstack_size;
+    child->altstack_flags = parent->altstack_flags;
     child->anon_count = parent->anon_count;
     child->anon_cursor = parent->anon_cursor;
     for (int i = 0; i < parent->anon_count; i++)
@@ -196,9 +203,15 @@ long process_exec(struct interrupt_frame *frame, const char *path, int argc,
     vmm_space_destroy(old_space);
     kfree(old_mappings);
 
-    /* A new image starts without a TLS block; the loader sets one. */
+    /* A new image starts without a TLS block; the loader sets one.  The
+     * alternate signal stack and PR_SET_NAME do not survive exec() either;
+     * the working directory and open files do. */
     process->fs_base = 0;
     thread_set_fs_base(thread, 0);
+    process->altstack_sp = 0;
+    process->altstack_size = 0;
+    process->altstack_flags = 2; /* SS_DISABLE */
+    memset(process->name, 0, sizeof(process->name));
 
     frame->rip = process->entry;
     frame->rsp = process->user_stack;

@@ -29,7 +29,5 @@ RULES.local.md
 # Isolated agent worktrees
 /.worktrees/
 
-# Remotion 宣传片：依赖、成片，以及不随仓库分发的字体
-/promo/node_modules/
-/promo/out/
-/promo/public/fonts/
+# Remotion 宣传片：本地素材，不属于操作系统仓库
+/promo/

@@ -69,6 +69,7 @@ static const char *const g_bundles[] = {
     "/bin/drivers/ohci.udrv",
     "/bin/drivers/i2c.udrv",
     "/bin/drivers/spi.udrv",
+    "/bin/drivers/acpi.udrv",
 };
 
 static void *phys_ptr(u64 physical)

@@ -13,9 +13,9 @@ use type Interfaces.Unsigned_32;
 use type Interfaces.Unsigned_64;
 
 package body Acpi is
-   --  The kernel identity-maps up to 64 GiB of physical memory, including
-   --  ACPI/NVS regions above 4 GiB, so XSDT addresses are usable as-is.
-   Physical_Limit : constant Unsigned_64 := 16#10_0000_0000#;
+   --  A Ring3 driver only identity-maps the first 4 GiB, so tables above
+   --  that window are rejected instead of dereferenced into a user fault.
+   Physical_Limit : constant Unsigned_64 := 16#1_0000_0000#;
 
    --  C glue -------------------------------------------------------------
    procedure Outb (Port : Unsigned_16; Value : Unsigned_8)

@@ -247,8 +247,17 @@ void kernel_main(struct boot_info *boot)
 
 #if ZXE11_BOOT_TEST == 1
     {
+        kprintf("[zxe11] spawning /data/ZHAOXULIB_DEMO.ZXE\n");
+        u64 test = process_spawn("/data/ZHAOXULIB_DEMO.ZXE", 0, NULL);
+        if (test) {
+            int status = -1;
+            process_wait(test, &status);
+            kprintf("[zxe11] zhaoxulib exit %d (0 = PASS)\n", status);
+        } else {
+            kprintf("[zxe11] zhaoxulib spawn failed\n");
+        }
         kprintf("[zxe11] spawning /data/ZTEST11.ZXE\n");
-        u64 test = process_spawn("/data/ZTEST11.ZXE", 0, NULL);
+        test = process_spawn("/data/ZTEST11.ZXE", 0, NULL);
         if (test) {
             int status = -1;
             process_wait(test, &status);
@@ -388,6 +397,34 @@ void kernel_main(struct boot_info *boot)
         hlt();
 #endif
 
+#if GBM_BOOT_TEST == 1
+    kprintf("[gbm ] running /data/GBM_TEST.ZXE\n");
+    u64 gbm_pid = process_spawn("/data/GBM_TEST.ZXE", 0, NULL);
+    if (gbm_pid) {
+        int gbm_status = -1;
+        process_wait(gbm_pid, &gbm_status);
+        kprintf("[gbm ] GBM_TEST exit %d\n", gbm_status);
+    } else {
+        kprintf("[gbm ] GBM_TEST spawn failed\n");
+    }
+    for (;;)
+        hlt();
+#endif
+
+#if GLC_BOOT_TEST == 1
+    kprintf("[glc ] running /data/HELLO_GLIBC\n");
+    u64 glc_pid = process_spawn("/data/HELLO_GLIBC", 0, NULL);
+    if (glc_pid) {
+        int glc_status = -1;
+        process_wait(glc_pid, &glc_status);
+        kprintf("[glc ] HELLO_GLIBC exit %d\n", glc_status);
+    } else {
+        kprintf("[glc ] HELLO_GLIBC spawn failed\n");
+    }
+    for (;;)
+        hlt();
+#endif
+
 #if VK_BOOT_TEST == 1
     kprintf("[vk ] running /mnt/VK_TEST.ZXE\n");
     u64 vk_pid = process_spawn("/mnt/VK_TEST.ZXE", 0, NULL);
@@ -459,6 +496,9 @@ void kernel_main(struct boot_info *boot)
             { "/data/FUTEX_TEST.ZXE", "FUTEX_TEST" },
             { "/data/SIGNAL_TEST.ZXE", "SIGNAL_TEST" },
             { "/data/INFO_TEST.ZXE", "INFO_TEST" },
+            { "/data/LINUX_ABI_TEST.ZXE", "LINUX_ABI_TEST" },
+            { "/data/LINUX_ABI2_TEST.ZXE", "LINUX_ABI2_TEST" },
+            { "/data/CLONE_TEST.ZXE", "CLONE_TEST" },
             { "/data/ELF_TEST.BIN", "ELF_TEST" },
         };
         for (usize i = 0; i < sizeof(abi_tests) / sizeof(abi_tests[0]); i++) {

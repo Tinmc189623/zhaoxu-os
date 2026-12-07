@@ -11,8 +11,27 @@
 
 #define VFS_PATH_MAX 256
 #define VFS_MAX_MOUNTS 32
-#define VFS_MAX_FILES 16
+#define VFS_MAX_FILES 32
 #define VFS_FD_BASE 3
+
+struct process;
+
+/* One open file.  The table is per process: descriptors 3..34 name an entry
+ * of that process's own table, so two processes can never close or reposition
+ * each other's files.  `path` is the normalized absolute path (fstat and
+ * getdents need it), `rel` the same path relative to its mount point. */
+struct vfs_file {
+    int used;
+    int is_dir;
+    int writable;
+    int append;
+    const struct vfs_fs_ops *ops;
+    void *private;
+    char path[VFS_PATH_MAX];
+    char rel[VFS_PATH_MAX];
+    u64 size;
+    u64 offset;       /* byte position, or the directory cookie */
+};
 
 typedef void (*vfs_list_cb)(const char *name, u64 size, int is_dir,
                             void *context);
@@ -57,11 +76,28 @@ int vfs_unlink(const char *path);
 int vfs_mkdir(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_rename(const char *from, const char *to);
-int vfs_open(const char *path);
-long vfs_read(int fd, void *buffer, u64 count);
-long vfs_seek(int fd, long offset, int whence);
-int vfs_close(int fd);
-void vfs_close_all(void);
+int vfs_open(struct process *process, const char *path);
+/* Writable open: `create` makes a missing file, `truncate` empties it and
+ * `append` repositions every write at end of file. */
+int vfs_open_write(struct process *process, const char *path, int create,
+                   int truncate, int append);
+long vfs_read(struct process *process, int fd, void *buffer, u64 count);
+long vfs_write(struct process *process, int fd, const void *buffer,
+               u64 count);
+/* Positional I/O: read/write at `offset` without touching the descriptor's
+ * current position (pread64/pwrite64 and sendfile). */
+long vfs_pread(struct process *process, int fd, void *buffer, u64 count,
+               u64 offset);
+long vfs_pwrite(struct process *process, int fd, const void *buffer,
+                u64 count, u64 offset);
+long vfs_seek(struct process *process, int fd, long offset, int whence);
+int vfs_close(struct process *process, int fd);
+void vfs_close_all(struct process *process);
+int vfs_fstat(struct process *process, int fd, int *is_dir, u64 *size,
+              char *path, usize capacity);
+int vfs_fd_path(struct process *process, int fd, char *out, usize capacity);
+int vfs_dir_entry(struct process *process, int fd, u64 index, char *name,
+                  usize capacity, int *is_dir, u64 *size);
 
 int vfs_data_mounted(void);
 int vfs_data_fallback(void);

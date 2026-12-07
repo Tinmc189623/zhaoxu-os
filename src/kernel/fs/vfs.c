@@ -19,6 +19,8 @@
 #include <types.h>
 #include <vfs.h>
 
+#include "../proc/process_internal.h"
+
 /* Rule 51: the BSD layer owns VFS.  The personality registers a provider
  * once its vnode layer is up; while the pointer is NULL the core serves the
  * live root. */
@@ -47,17 +49,7 @@ struct vfs_mount {
     void *private;
 };
 
-struct vfs_file {
-    int used;
-    const struct vfs_fs_ops *ops;
-    void *private;
-    char rel[VFS_PATH_MAX];
-    u64 size;
-    u64 offset;
-};
-
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
-static struct vfs_file g_files[VFS_MAX_FILES];
 static char g_data_type[24];
 static char g_data_label[32];
 
@@ -282,7 +274,7 @@ static void publish_run_os_release(void)
 int vfs_init(void)
 {
     memset(g_mounts, 0, sizeof(g_mounts));
-    memset(g_files, 0, sizeof(g_files));
+    /* Open-file tables live in each process and start zeroed there. */
     g_data_type[0] = 0;
     g_data_label[0] = 0;
 
@@ -596,45 +588,116 @@ int vfs_rename(const char *from, const char *to)
     return from_mount->ops->rename(from_mount->private, from_rel, to_rel);
 }
 
-int vfs_open(const char *path)
+/* Open `path` into the caller's own descriptor table.  Directories are
+ * accepted (openat(O_DIRECTORY) needs it); vfs_read rejects them. */
+int vfs_open(struct process *process, const char *path)
 {
+    if (!process)
+        return -1;
+    char normalized[VFS_PATH_MAX];
     char rel[VFS_PATH_MAX];
-    const struct vfs_mount *mount = resolve_path(path, rel, sizeof(rel));
+    if (normalize_path(path, normalized, sizeof(normalized)) != 0)
+        return -1;
+    const struct vfs_mount *mount =
+        resolve_path(normalized, rel, sizeof(rel));
     if (!mount || !mount->ops->read || !mount->ops->stat)
         return -1;
 
     int is_dir = 0;
     u64 size = 0;
-    if (mount->ops->stat(mount->private, rel, &is_dir, &size) != 0 ||
-        is_dir)
+    if (mount->ops->stat(mount->private, rel, &is_dir, &size) != 0)
         return -1;
 
     for (int i = 0; i < VFS_MAX_FILES; i++) {
-        if (g_files[i].used)
+        struct vfs_file *file = &process->vfs_files[i];
+        if (file->used)
             continue;
-        memset(&g_files[i], 0, sizeof(g_files[i]));
-        g_files[i].used = 1;
-        g_files[i].ops = mount->ops;
-        g_files[i].private = mount->private;
-        strncpy(g_files[i].rel, rel, sizeof(g_files[i].rel) - 1);
-        g_files[i].size = size;
-        g_files[i].offset = 0;
+        memset(file, 0, sizeof(*file));
+        file->used = 1;
+        file->is_dir = is_dir;
+        file->ops = mount->ops;
+        file->private = mount->private;
+        strncpy(file->path, normalized, sizeof(file->path) - 1);
+        strncpy(file->rel, rel, sizeof(file->rel) - 1);
+        file->size = size;
+        file->offset = 0;
         return i + VFS_FD_BASE;
     }
     return -1;
 }
 
-/* Reposition a VFS descriptor.  Only regular-file backends carry a size;
- * seeking past the end is rejected so callers cannot create holes. */
-long vfs_seek(int fd, long offset, int whence)
+/* Open for writing.  The filesystem write callback replaces the whole file,
+ * so O_CREAT materializes an empty node and O_TRUNC resets it; vfs_write()
+ * then rebuilds the file content around each write. */
+int vfs_open_write(struct process *process, const char *path, int create,
+                   int truncate, int append)
 {
-    if (fd < VFS_FD_BASE)
+    if (!process)
         return -1;
-    int index = fd - VFS_FD_BASE;
-    if (index < 0 || index >= VFS_MAX_FILES || !g_files[index].used)
+    char normalized[VFS_PATH_MAX];
+    char rel[VFS_PATH_MAX];
+    if (normalize_path(path, normalized, sizeof(normalized)) != 0)
+        return -1;
+    const struct vfs_mount *mount =
+        resolve_path(normalized, rel, sizeof(rel));
+    if (!mount || !mount->ops->write || !mount->ops->stat)
         return -1;
 
-    struct vfs_file *file = &g_files[index];
+    int is_dir = 0;
+    u64 size = 0;
+    if (mount->ops->stat(mount->private, rel, &is_dir, &size) != 0) {
+        if (!create)
+            return -1;
+        if (mount->ops->write(mount->private, rel, NULL, 0) != 0)
+            return -1;
+        is_dir = 0;
+        size = 0;
+    }
+    if (is_dir)
+        return -1;
+    if (truncate) {
+        if (mount->ops->write(mount->private, rel, NULL, 0) != 0)
+            return -1;
+        size = 0;
+    }
+
+    for (int i = 0; i < VFS_MAX_FILES; i++) {
+        struct vfs_file *file = &process->vfs_files[i];
+        if (file->used)
+            continue;
+        memset(file, 0, sizeof(*file));
+        file->used = 1;
+        file->writable = 1;
+        file->append = append != 0;
+        file->ops = mount->ops;
+        file->private = mount->private;
+        strncpy(file->path, normalized, sizeof(file->path) - 1);
+        strncpy(file->rel, rel, sizeof(file->rel) - 1);
+        file->size = size;
+        file->offset = 0;
+        return i + VFS_FD_BASE;
+    }
+    return -1;
+}
+
+static struct vfs_file *file_lookup(struct process *process, int fd)
+{
+    if (!process || fd < VFS_FD_BASE)
+        return NULL;
+    int index = fd - VFS_FD_BASE;
+    if (index < 0 || index >= VFS_MAX_FILES || !process->vfs_files[index].used)
+        return NULL;
+    return &process->vfs_files[index];
+}
+
+/* Reposition a VFS descriptor.  Only regular-file backends carry a size;
+ * seeking past the end is rejected so callers cannot create holes. */
+long vfs_seek(struct process *process, int fd, long offset, int whence)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file)
+        return -1;
+
     i64 base;
     if (whence == 0)
         base = 0;
@@ -646,21 +709,18 @@ long vfs_seek(int fd, long offset, int whence)
         return -1;
 
     i64 target = base + offset;
-    if (target < 0 || (u64)target > file->size)
+    /* A directory position is an opaque cookie, not a byte bound. */
+    if (target < 0 || (!file->is_dir && (u64)target > file->size))
         return -1;
     file->offset = (u64)target;
     return (long)target;
 }
 
-long vfs_read(int fd, void *buffer, u64 count)
+long vfs_read(struct process *process, int fd, void *buffer, u64 count)
 {
-    if (fd < VFS_FD_BASE || !buffer)
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file || !buffer || file->is_dir)
         return -1;
-    int index = fd - VFS_FD_BASE;
-    if (index < 0 || index >= VFS_MAX_FILES || !g_files[index].used)
-        return -1;
-
-    struct vfs_file *file = &g_files[index];
     if (!file->ops || !file->ops->read)
         return -1;
     if (file->offset >= file->size)
@@ -676,20 +736,203 @@ long vfs_read(int fd, void *buffer, u64 count)
     return (long)got;
 }
 
-int vfs_close(int fd)
+/* Write at the descriptor position (end of file under O_APPEND).  Because
+ * the backend replaces the whole file, the existing bytes are read back and
+ * only the written range is replaced; files stay within VFS_WRITE_MAX. */
+long vfs_write(struct process *process, int fd, const void *buffer,
+               u64 count)
 {
-    if (fd < VFS_FD_BASE)
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file || !buffer || file->is_dir || !file->writable)
         return -1;
-    int index = fd - VFS_FD_BASE;
-    if (index < 0 || index >= VFS_MAX_FILES || !g_files[index].used)
+    if (count == 0)
+        return 0;
+    if (!file->ops || !file->ops->write || !file->ops->read)
         return -1;
-    memset(&g_files[index], 0, sizeof(g_files[index]));
+
+    u64 offset = file->append ? file->size : file->offset;
+    if (count > VFS_WRITE_MAX || offset > VFS_WRITE_MAX ||
+        offset + count > VFS_WRITE_MAX)
+        return -1;
+
+    u64 total = file->size > offset + count ? file->size : offset + count;
+    if (total > VFS_WRITE_MAX)
+        return -1;
+
+    u8 *data = kmalloc((usize)total);
+    if (!data)
+        return -1;
+    memset(data, 0, (usize)total);
+    if (file->size) {
+        u64 got = 0;
+        if (file->ops->read(file->private, file->rel, 0, data,
+                            file->size, &got) != 0 || got != file->size) {
+            kfree(data);
+            return -1;
+        }
+    }
+    memcpy(data + offset, buffer, (usize)count);
+    int status = file->ops->write(file->private, file->rel, data,
+                                  (usize)total);
+    kfree(data);
+    if (status != 0)
+        return -1;
+    file->size = total;
+    file->offset = offset + count;
+    return (long)count;
+}
+
+/* Positional read: the descriptor offset is left untouched. */
+long vfs_pread(struct process *process, int fd, void *buffer, u64 count,
+               u64 offset)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file || !buffer || file->is_dir)
+        return -1;
+    if (!file->ops || !file->ops->read)
+        return -1;
+    if (offset >= file->size)
+        return 0;
+    if (count > file->size - offset)
+        count = file->size - offset;
+    u64 got = 0;
+    if (file->ops->read(file->private, file->rel, offset, buffer, count,
+                        &got) != 0)
+        return -1;
+    return (long)got;
+}
+
+/* Positional write: same splice-and-commit path as vfs_write, no seek. */
+long vfs_pwrite(struct process *process, int fd, const void *buffer,
+                u64 count, u64 offset)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file || !buffer || file->is_dir || !file->writable)
+        return -1;
+    if (count == 0)
+        return 0;
+    if (!file->ops || !file->ops->write || !file->ops->read)
+        return -1;
+    if (count > VFS_WRITE_MAX || offset > VFS_WRITE_MAX ||
+        offset + count > VFS_WRITE_MAX)
+        return -1;
+    u64 total = file->size > offset + count ? file->size : offset + count;
+    if (total > VFS_WRITE_MAX)
+        return -1;
+    u8 *data = kmalloc((usize)total);
+    if (!data)
+        return -1;
+    memset(data, 0, (usize)total);
+    if (file->size) {
+        u64 got = 0;
+        if (file->ops->read(file->private, file->rel, 0, data, file->size,
+                            &got) != 0 || got != file->size) {
+            kfree(data);
+            return -1;
+        }
+    }
+    memcpy(data + offset, buffer, (usize)count);
+    int status = file->ops->write(file->private, file->rel, data,
+                                  (usize)total);
+    kfree(data);
+    if (status != 0)
+        return -1;
+    file->size = total;
+    return (long)count;
+}
+
+int vfs_close(struct process *process, int fd)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file)
+        return -1;
+    memset(file, 0, sizeof(*file));
     return 0;
 }
 
-void vfs_close_all(void)
+void vfs_close_all(struct process *process)
 {
-    memset(g_files, 0, sizeof(g_files));
+    if (process)
+        memset(process->vfs_files, 0, sizeof(process->vfs_files));
+}
+
+/* fstat() for an open descriptor: identity of the file as opened. */
+int vfs_fstat(struct process *process, int fd, int *is_dir, u64 *size,
+              char *path, usize capacity)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file)
+        return -1;
+    if (is_dir)
+        *is_dir = file->is_dir;
+    if (size)
+        *size = file->size;
+    if (path && capacity) {
+        usize length = strlen(file->path);
+        if (length + 1 > capacity)
+            return -1;
+        memcpy(path, file->path, length + 1);
+    }
+    return 0;
+}
+
+int vfs_fd_path(struct process *process, int fd, char *out, usize capacity)
+{
+    return vfs_fstat(process, fd, NULL, NULL, out, capacity);
+}
+
+struct dir_entry_lookup {
+    u64 index;
+    u64 wanted;
+    char *name;
+    usize capacity;
+    int is_dir;
+    u64 size;
+    int found;
+};
+
+static void dir_entry_emit(const char *name, u64 size, int is_dir,
+                           void *context)
+{
+    struct dir_entry_lookup *lookup = context;
+    if (lookup->found)
+        return;
+    if (lookup->index == lookup->wanted) {
+        strncpy(lookup->name, name, lookup->capacity - 1);
+        lookup->name[lookup->capacity - 1] = 0;
+        lookup->is_dir = is_dir;
+        lookup->size = size;
+        lookup->found = 1;
+    }
+    lookup->index++;
+}
+
+/* Return the index-th directory entry (0-based, readdir order).  1 on
+ * success, 0 at the end, -1 when the descriptor is not a directory. */
+int vfs_dir_entry(struct process *process, int fd, u64 index, char *name,
+                  usize capacity, int *is_dir, u64 *size)
+{
+    struct vfs_file *file = file_lookup(process, fd);
+    if (!file || !file->is_dir || !name || capacity < 2)
+        return -1;
+
+    struct dir_entry_lookup lookup;
+    lookup.index = 0;
+    lookup.wanted = index;
+    lookup.name = name;
+    lookup.capacity = capacity;
+    lookup.is_dir = 0;
+    lookup.size = 0;
+    lookup.found = 0;
+    if (vfs_list(file->path, dir_entry_emit, &lookup) != 0 && !lookup.found)
+        return -1;
+    if (!lookup.found)
+        return 0;
+    if (is_dir)
+        *is_dir = lookup.is_dir;
+    if (size)
+        *size = lookup.size;
+    return 1;
 }
 
 int vfs_data_mounted(void)

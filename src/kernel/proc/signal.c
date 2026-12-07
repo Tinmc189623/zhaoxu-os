@@ -58,7 +58,16 @@ static int sig_setup_frame(struct process *process,
                            struct interrupt_frame *frame, int sig,
                            const struct zos_sigaction *action)
 {
-    u64 sp = (frame->rsp - sizeof(struct zos_sigframe)) & ~0xFULL;
+    /* SA_ONSTACK moves the handler frame to the sigaltstack() region, unless
+     * the interrupted context already runs there. */
+    u64 stack_top = frame->rsp;
+    if ((action->flags & SA_ONSTACK) && process->altstack_size &&
+        !(process->altstack_flags & 2u)) {
+        u64 alt_top = process->altstack_sp + process->altstack_size;
+        if (frame->rsp < process->altstack_sp || frame->rsp >= alt_top)
+            stack_top = alt_top;
+    }
+    u64 sp = (stack_top - sizeof(struct zos_sigframe)) & ~0xFULL;
     if (user_range_ok(process, sp, sizeof(struct zos_sigframe)) != 1)
         return -1;
 

@@ -12,125 +12,133 @@ Names are contractual: never rename or abbreviate Yuanshuo, OS_5P, IO/287, Limin
 
 Branding: the brand is `Nexsteaduser`, always written as one complete word and never shortened or split. Email `admin@nexsteaduser.com`. Copyright notices follow 规则 35.
 
-## 规则
+## Rules
 
-> 这是项目规则，不是可改项目说明书，代码应遵守规则，规则为绝对正确，禁止提出修改规则的意见。不遵守规则，或乱漏字的话，直接**打死**。禁止假装看不懂规则，这上面写着清清楚楚哪个东西用哪个，你非法理解成笼统的概念，也没有人再能让你实现。严禁分不清楚 Yuanshuo 内核和 OS_5P 内核。分不清 Yuanshuo 内核和 OS_5P 内核=分不清 Mach 和 XNU。规则 9 管的是 Yuanshuo 那颗微内核自己的二进制：它不许夹带驱动和应用。OS_5P 是混合内核，Yuanshuo + IO/287 + BSD 一起构成它，驱动是它的正常内容，没有“混合内核不能有驱动”这回事。项目规则=法律，不遵守规则视为违法行为。
+> These are project rules, NOT a project specification document that can be modified. The code must comply with these rules. The rules are absolutely authoritative. Suggestions to modify these rules are strictly prohibited. Failure to comply with the rules or accidentally omitting or altering any text will result in being **beaten to death**. Pretending not to understand the rules is strictly prohibited. The rules explicitly specify which component must use which technology. Illegally interpreting specific requirements as vague general concepts will make implementation impossible. Strictly distinguish between the Yuanshuo kernel and the OS_5P kernel. Confusing the Yuanshuo kernel with the OS_5P kernel is equivalent to confusing Mach with XNU. Rule 9 governs the binary of the Yuanshuo microkernel itself: it must not contain drivers or applications. OS_5P is a hybrid kernel composed of Yuanshuo + IO/287 + BSD. Drivers are a normal part of OS_5P. There is no such thing as "a hybrid kernel cannot contain drivers." Project rules = law. Non-compliance with these rules shall be considered a violation of the law.
 
-### 必须遵守
+### Mandatory Requirements
 
-1. 微内核名称：`Yuanshuo`，操作系统名称：`Zhaoxu OS`，桌面合成器：`Desktop Window Compositor`（Wayland），Shell：`csh`（默认，严禁自研）+ `bash`（严禁自研），桌面：`Aqua Desktop Environment`（风格：Aqua）+ `Voyage`（单个应用，文件管理器同时承担桌面 Shell 画桌面图标、右键菜单、废纸篓，C++ 自研） / `Dock`，窗口管理器：`Desktop Window Manager`，不得改动任何字符，严禁使用`Yuanshuo Shell`，**混合内核名称**：`OS_5P`，IO：`IO/287`，`OS_5P`：`Yuanshuo`、`IO/287`、`BSD`。
- - XNU = OS_5P
- - IOKit = IO/287
- - Mach = Yuanshuo
-2. GitHub 仓库：https://github.com/Tinmc189623/zhaoxu-os
-3. 必须深度自定义启动菜单。
-4. Limine 必须使用原样，并完全使用它的功能。 
-5. 使用 WSL2，可用：C（Yuanshuo 内核）、C++（除了内核以外的所有应用，IO/287）、GAS（C/C++ 内的汇编+独立汇编文件）、Ada（驱动），**操作系统必须得是混合内核**。
-6. 脚本必须完全使用 Python / sh / ps1 来编写，为了更方便地使用脚本功能，请使用更多库，必须完全使用 AI 来生成代码，**禁止人类编写代码**。
-7. 引导加载器必须支持 UEFI 和 Legacy BIOS 两种启动模式。 
-8. 引导管理器必须得是：`Limine`。
-9. **Yuanshuo 内核**必须得是**微内核**，用户程序必须得放在 Ring3，Yuanshuo 微内核的二进制必须得是干净的二进制，不允许往 Yuanshuo 里投放什么驱动/应用。
-10. 该操作系统必须遵循 Unix 哲学和使用 Unix 方式。 
-11. iso命名示例：`zhaoxu-os_x64_{version}_{build}_ld.iso`。
-12. 不得将所有功能挤在一个文件里，如 `apps/shell.cpp`。
-13. README.md 里只允许编写近一次版本更新，而不能编写所有版本，所有版本应放入 CHANGELOG.md 文件中。
-14. 必须真实移植第三方，不允许自己自研。
-15. 系统必须同时支持 MBR 和 GPT。
-16. **AI** 写代码时优先追求效果和稳定性，不要为了快而在那块儿编写简陋的代码，却看不着任何效果。
-17. 字体（必须 OpenType）：MiSans、MiSans Global、Inter。
-18. 字体渲染引擎必须移植使用 FreeType。
-19. 写代码的时候先看 stb 里头有没有需要的，如果有需要就直接复用，别自己自研。
- - **Terminal**：管**窗口渲染、键盘鼠标、VT 转义序列、tty 管道**；它本身不懂脚本、不懂`ls`
- - **bash**：shell，解析命令、管道、if/for 脚本
- - **toybox**：一堆工具（ls、cp），给 shell 调用
-20. 项目必须遵循 KISS 原则。
-21. 必须支持的文件系统：FAT32、ext4、btrfs，且为完整支持。
-22. 应用图标必须得是 SVG/ICO/PNG 图标。
-23. 一个文件只允许做一个功能，不允许把所有东西塞到一个文件中。
-24. 平台图形后端 API：`Vulkan`。
-25. 不得将内核写入 `BOOTX64.EFI`。
-26. 内核：`KERNEL.ELF`。
-27. 用户在安装系统时，只需要一个 ISO 即可安装，不需要让用户插入其他磁盘等需要外面软盘。
-28. ESP 分区必须得是 FAT32。
-29. 一个文件只能干一件事，一个文件不能干出超过一件事的事情，错误示例：`src/apps/cwsl/shell.cpp`。
-30. 禁止使用 busybox，使用 toybox。
-31. 引导流程：`固件（UEFI 或 Legacy BIOS）→ Limine 引导管理器 → OS_5P + Kext 加载 + vga10h.kext → Orchestrd(PID1, =launchd) → 合成器窗口服务 + Thresh（=loginwindow） → 登录 → Voyage 桌面 → ...`。
-32. Zhaoxu OS 的 GUI 采用经典 Aqua（Classic Aqua）视觉风格。计划构建独立的 Zhaoxu Aqua Framework（ZAF），以 Skia 为图形渲染基础，窗口管理器、桌面合成器、控件系统、动画引擎和主题引擎。要求具备深度自定义能力、可移植到操作系统，并尽量减少对其他操作系统 GUI 组件的依赖。Aqua 为默认主题，底层框架支持未来扩展其他视觉主题。
-33. 系统默认壁纸必须得是 `src\apps\ADE\web\wallpaper\3pty\img0.jpg`。
-34. 应用本身一般**不直接往屏幕上画**，它会分配一块显存缓冲区（帧缓冲 / 纹理 buffer），调用图形 API（Vulkan/Z64），在这块缓冲区里把这个图形渲染出来。
- - 应用里面发起绘图请求：我要画这个图形，设置位置、颜色、大小。
- - 渲染完成之后，这块显存里就存好了这个图形对应的像素点阵。
- - 应用发送消息给显示服务端：我的窗口新画面准备好了，这是纹理的句柄 / 缓冲区，还有窗口在桌面里的位置、层级信息。
- - 显示服务里的 WM 模块，检查这个窗口：焦点、窗口坐标、Z 序（前后层级）、裁剪区域。
- - 合成器收集所有窗口、桌面背景、光标等全部图层纹理，按照 Z 序一层层叠加。在这里做透明、抗锯齿等效果，把所有图层合并成**一整张最终的屏幕画面纹理**，交给 GPU 排队输出。
- - GPU 把合成好的帧送入显示流水线，等待显示器的垂直同步信号，避免撕裂。
- - 显示控制器从显存里按行读取像素数据，转换成显示器识别的信号（DP / HDMI /eDP 信号）。
- - 面板收到像素数据，驱动每一个子像素，就在屏幕上看到这个图形了。
-35. **版权声明：**
- - English: `Copyright (C) <YEAR> Nexsteaduser, Nexlyh, <your-name>. All Rights Reserved.`
- - 中文：`©<年> Nexsteaduser, Nexlyh, <你的名字> 版权所有`
-36. 必须支持所有的 unix 命令。 
-37. 必须完整移植并使用 Vulkan 作为默认图形渲染 API。
-38. OpenGL 仅作为兼容处理，但必须完整移植。
-39. 第三方必须按照“原样”提供，不得进行自我更改，可进行裁剪（非必须，不允许往死了裁剪模块，裁剪的理由只允许使用不需要，而非内核不支持 `<sys/xattr.h>`），例外：FreeBSD 15.1（可直接修改代码，但不能削弱功能）、Toybox 不允许裁剪。
-40. **色彩渲染支持规范：**
- - **10bit**：面向支持HDR的民用显示器，进入Wayland桌面合成器后，硬件达标则启用该色深。
- - **8bit**：面向常规SDR显示器，Limine开机菜单与它提供的帧缓冲默认使用此规格；**8bit SDR屏幕同样正常运行Wayland合成器，合成器只是不启用10bit色深能力**。
-41. AI **不可**改动规则区域。
-42. 严禁自研一个“第三方”，然后对外宣称：这是第三方而非自研。
-43. **禁止将操作系统名称内核名称内部技术栈等一大堆内容往各个地方上使劲地铺上水印以展示权威性**。
-44. 此操作系统**无中文名**，禁止编造中文名。
-45. 此操作系统的默认根文件系统必须得是 `btrfs`。
-46. 该操作系统的内核必须可移植。
-47. 内核更新只更新内核版本，操作系统更新只更新操作系统版本，如果操作系统版本更新时，内核也更新代码，请更新内核版本。
-48. 必须遵守 FHS 3.0+。
-49. 用户态驱动：**Userland Driver**，扩展名：`.udrv`，**UDRV 是包（bundle），包里面的可执行二进制：ZXE**。
-50. **kext = Kernel Extension，内核扩展**，是 OS_5P 内核的动态内核模块，**直接加载进内核地址空间、跑在内核态**
- - BSD 层 ≈ 内核里的 POSIX/VFS/网络子系统（内置，静态链接进内核）
- - IO/287 kext ≈ 内核态硬件驱动扩展
- - udrv ≈ 用户态驱动扩展
- - **本系统 kext 规范独立设计，与 macOS XNU 的 kext 格式、ABI、bundle 布局互不兼容**。
-51. **绝大多数 BSD 原生驱动（VFS、TCP/IP、cdev、pf、NFS）**
- - **静态编译进主 OP_5P 内核 ZXE 镜像（kernel）**，一体打包，不是独立 kext，开机就存在于内核地址空间，也不单独加载。很多也跟着打包进 kernelcache。
-52. **NKE（Network Kernel Extension，BSD 网络扩展）**
- - 属于 **kext（OS_5P 内核扩展）**，独立 bundle，可以动态加载，挂在 BSD 网络栈上，不是 IO/287 驱动。
-53. 本系统架构参考 XNU。
-54. **应用层 UI 框架**：`Qt 6`。
-55. 包管理器：**Arbor**（C++），包后缀：`.arb`。`arbor.toml`、`pkg.toml`。
-56. 此操作系统必须得是一切皆文件，**Hybrid Kernel**。
-57. 禁止开机时，故意展示内核、开发团队、品牌作者和操作系统名称。进入桌面后，桌面上会出现一个很大的水印，展示是谁开发的、操作系统叫什么，而且卸载不掉，永久固定在桌面上，界面特别难看。打开任何应用时，也都会展示品牌名。
-58. 构建系统必须使用 `makefile`。
-59. 禁止认为当前还在 `0.x` 阶段，*不能叠加新功能或完整系统*。
-60. 驱动必须是单一的文件，一个文件只能管一个驱动，不允许将多个驱动打包为驱动包，视为操作系统内的全部驱动。
- - **错误示例**：ISO 打包步骤把 out/drivers.zxe 直接复制为 casper/vga10h.kext。内容是 Ring3 驱动服务包（/bin/drivers.udrv 的 executable）。
-61. 禁止将 `udrv` 和 `kext` 混为一谈。
-62. 禁止将万物都放在 BOOT 目录中。
+1. Microkernel name: `Yuanshuo`; operating system name: `Zhaoxu OS`; desktop compositor: `Desktop Window Compositor` (Wayland); Shell: `csh` (default, strictly prohibited from being self-developed) + `bash` (strictly prohibited from being self-developed); desktop: `Aqua Desktop Environment` (style: Aqua) + `Voyage` (a single application that also serves as the file manager and desktop Shell, responsible for drawing desktop icons, displaying right-click context menus, and managing the Trash; self-developed in C++) / `Dock`; window manager: `Desktop Window Manager`. No characters in these names may be changed. The use of `Yuanshuo Shell` is strictly prohibited. **Hybrid kernel name**: `OS_5P`; IO: `IO/287`; `OS_5P` consists of `Yuanshuo`, `IO/287`, and `BSD`.
+   - XNU = OS_5P
+   - IOKit = IO/287
+   - Mach = Yuanshuo
+2. GitHub repository: https://github.com/Tinmc189623/zhaoxu-os
+3. The boot menu must be deeply customized.
+4. Limine must be used as-is, with all of its features fully utilized.
+5. Use WSL2. Permitted languages:
+   - C (Yuanshuo kernel)
+   - C++ (all applications except the kernel, including IO/287)
+   - GAS (assembly embedded in C/C++ and standalone assembly files)
+   - Ada (drivers)
+   **The operating system must be a hybrid kernel.**
+6. All scripts must be written entirely in Python / sh / ps1. To make script functionality more convenient, use more libraries. All code must be generated entirely by AI. **Human-written code is prohibited.**
+7. The bootloader must support both UEFI and Legacy BIOS boot modes.
+8. The boot manager must be `Limine`.
+9. The **Yuanshuo kernel** must be a **microkernel**. User programs must run in Ring 3. The Yuanshuo microkernel binary must be a clean binary and must not contain any drivers or applications.
+10. The operating system must follow Unix philosophy and use Unix conventions.
+11. ISO naming example: `zhaoxu-os_x64_{version}_{build}_ld.iso`.
+12. Do not cram all functionality into a single file, such as `apps/shell.cpp`.
+13. `README.md` may only contain the latest version's update information. All version histories must be placed in `CHANGELOG.md`.
+14. Third-party software must be genuinely ported. Self-developed replacements are not permitted.
+15. The system must support both MBR and GPT.
+16. When writing code, **AI** must prioritize functionality, quality, and stability. Do not implement crude, incomplete code merely to save time, especially when the result provides no visible functionality.
+17. Fonts (OpenType format is mandatory): MiSans, MiSans Global, Inter.
+18. The font rendering engine must be ported and use FreeType.
+19. When writing code, first check whether the required functionality already exists in stb. If it does, reuse it directly instead of developing a replacement.
+   - **Terminal**: Responsible for **window rendering, keyboard and mouse input, VT escape sequences, and TTY pipes**. It does not understand scripts or commands such as `ls`.
+   - **bash**: The shell, responsible for parsing commands, pipelines, and scripts such as `if` and `for`.
+   - **toybox**: A collection of utilities (`ls`, `cp`, etc.) invoked by the shell.
+20. The project must follow the KISS principle.
+21. The following filesystems must be fully supported: FAT32, ext4, and btrfs.
+22. Application icons must use SVG/ICO/PNG formats.
+23. Each file may only perform one function. Do not put everything into a single file.
+24. Graphics backend API: `Vulkan`.
+25. The kernel must not be embedded into `BOOTX64.EFI`.
+26. Kernel filename: `KERNEL.ELF`.
+27. Users must be able to install the operating system using only one ISO. They must not need to insert additional disks, external floppy disks, or other media.
+28. The ESP partition must use FAT32.
+29. Each file may only perform one task. A single file must not perform more than one function. Incorrect example: `src/apps/cwsl/shell.cpp`.
+30. BusyBox is prohibited. Use toybox instead.
+31. Boot sequence:
+   `Firmware (UEFI or Legacy BIOS) → Limine Boot Manager → OS_5P + Kext loading + vga10h.kext → Orchestrd (PID 1, = launchd) → Compositor Window Service + Thresh (= loginwindow) → Login → Voyage Desktop → ...`
+32. Zhaoxu OS's GUI must adopt the Classic Aqua visual style. The plan is to build an independent Zhaoxu Aqua Framework (ZAF), using Skia as its graphics rendering foundation, with its own window manager, desktop compositor, widget system, animation engine, and theme engine. It must support deep customization, be portable to operating systems, and minimize dependencies on GUI components from other operating systems. Aqua is the default theme, while the underlying framework must support future visual themes.
+33. The system's default wallpaper must be `src\apps\ADE\web\wallpaper\3pty\img0.jpg`.
+34. Applications generally **do not draw directly onto the screen**. Instead, they allocate a graphics memory buffer (framebuffer / texture buffer) and use a graphics API (Vulkan/Z64) to render graphics into that buffer.
+   - The application issues a drawing request: specifying the shape, position, color, and size of the graphic.
+   - After rendering is complete, the corresponding pixel data is stored in graphics memory.
+   - The application sends a message to the display server: its window's new frame is ready, along with the texture handle / buffer and the window's position and layer information on the desktop.
+   - The WM module in the display service examines the window's focus, coordinates, Z-order (layering), and clipping region.
+   - The compositor collects the textures of all windows, the desktop background, the cursor, and all other layers. It composites them layer by layer according to Z-order, applying transparency, anti-aliasing, and other effects. All layers are combined into **one final screen image texture**, which is submitted to the GPU for output.
+   - The GPU sends the composited frame through the display pipeline and waits for the display's vertical synchronization signal to prevent screen tearing.
+   - The display controller reads pixel data line by line from graphics memory and converts it into signals recognized by the display (DP / HDMI / eDP).
+   - The display panel receives the pixel data and drives each subpixel, making the rendered graphics visible on the screen.
+35. **Copyright Notice:**
+   - English: `Copyright (C) <YEAR> Nexsteaduser, Nexlyh, <your-name>. All Rights Reserved.`
+   - Chinese: `©<年> Nexsteaduser, Nexlyh, <你的名字> 版权所有`
+36. All Unix commands must be supported.
+37. Vulkan must be fully ported and used as the default graphics rendering API.
+38. OpenGL is only for compatibility purposes, but it must also be fully ported.
+39. Third-party software must be provided **as-is**, without self-modification. Trimming is permitted but optional. Modules must not be excessively stripped. The only acceptable reason for trimming is that the functionality is genuinely unnecessary, not because the kernel lacks support for `<sys/xattr.h>`.
+   - Exception: FreeBSD 15.1 may be directly modified, but its functionality must not be weakened.
+   - Toybox must not be trimmed.
+40. **Color Rendering Support Specifications:**
+   - **10-bit**: Intended for consumer displays supporting HDR. After entering the Wayland desktop compositor, 10-bit color depth must be enabled if the hardware meets the requirements.
+   - **8-bit**: Intended for standard SDR displays. The Limine boot menu and its provided framebuffer use this specification by default. Wayland compositors must also operate normally on 8-bit SDR displays; the compositor simply does not enable 10-bit color depth capabilities.
+41. AI **must not** modify the rules section.
+42. It is strictly prohibited to develop a third-party component yourself and then falsely claim that it is third-party software rather than self-developed.
+43. **Do not excessively distribute watermarks containing the operating system name, kernel name, internal technology stack, or other information across various parts of the system merely to demonstrate authority or branding.**
+44. This operating system has **no Chinese name**. Inventing a Chinese name is prohibited.
+45. The operating system's default root filesystem must be `btrfs`.
+46. The operating system's kernel must be portable.
+47. Kernel updates must only update the kernel version. Operating system updates must only update the operating system version. If an operating system update also changes kernel code, the kernel version must be updated as well.
+48. The system must comply with FHS 3.0 or later.
+49. Userland drivers: **Userland Driver**, extension: `.udrv`. **UDRV is a package (bundle), and the executable binary inside the package is ZXE.**
+50. **kext = Kernel Extension**, a dynamic kernel module of the OS_5P kernel. It is loaded directly into the kernel address space and runs in kernel mode.
+   - BSD layer ≈ POSIX/VFS/network subsystems inside the kernel (built in and statically linked into the kernel).
+   - IO/287 kext ≈ kernel-mode hardware driver extensions.
+   - udrv ≈ user-mode driver extensions.
+   - **This system's kext specification is independently designed and is incompatible with the kext format, ABI, and bundle layout of macOS XNU.**
+51. **The vast majority of native BSD drivers (VFS, TCP/IP, cdev, pf, NFS):**
+   - They are **statically compiled into the main OS_5P kernel ZXE image (kernel)** and packaged as a single unit. They exist in the kernel address space from boot and are not loaded separately. Many are also packaged into the kernelcache.
+52. **NKE (Network Kernel Extension, BSD Network Extension):**
+   - It belongs to **kext (OS_5P kernel extension)**. It is an independent bundle that can be dynamically loaded and attaches to the BSD network stack. It is not an IO/287 driver.
+53. The system architecture references XNU.
+54. **Application-layer UI framework**: `Qt 6`.
+55. Package manager: **Arbor** (C++). Package extension: `.arb`. Configuration files: `arbor.toml`, `pkg.toml`.
+56. The operating system must treat **everything as a file** and use a **Hybrid Kernel**.
+57. It is prohibited to deliberately display the kernel, development team, brand author, or operating system name during startup. After entering the desktop, a huge watermark must not appear on the desktop showing who developed the system or what the operating system is called, especially one that cannot be removed and is permanently fixed to the desktop, making the interface ugly. Opening any application must not display brand names either.
+58. The build system must use `makefile`.
+59. Do not assume that the project is still in the `0.x` stage. **Do not postpone adding new features or implementing a complete system.**
+60. Drivers must each be a single standalone file. Each file may only manage one driver. Multiple drivers must not be packaged together as a single driver package representing all drivers in the operating system.
+   - **Incorrect example**: During ISO packaging, directly copying `out/drivers.zxe` to `casper/vga10h.kext`. The contents are a Ring3 driver service package (`/bin/drivers.udrv` executable).
+61. Do not confuse `udrv` with `kext`.
+62. Do not place everything inside the `BOOT` directory.
 
 ---
 
-### ISO（这是**ISO 介质本身**的目录，不是启动后内存里的根文件系统；live 系统本体在 `casper/filesystem.squashfs` 压缩包内，版本：v1.26.11270）示例
+### ISO (This is the directory structure of the **ISO media itself**, not the root filesystem in memory after boot; the live system itself is contained in the compressed archive `casper/filesystem.squashfs`, version: v1.26.11270)
 
-```iso
+```text
 iso-root/
 ├── boot\
 │   └── limine\
 │       ├── limine-bios.sys       # Limine BIOS stage 3
-│       ├── limine-bios-cd.bin    # BIOS El Torito 入口
-│       ├── kernel.elf            # OS_5P 内核
-│       ├── limine-uefi-cd.bin    # UEFI El Torito 入口
-│       ├── limine.conf           # Limine 主配置（BIOS 查找副本）
-│       ├── MiSans.ttf            # 作为 Limine 模块传给内核
-│       └── WALL.RGB              # 默认壁纸原始帧模块
+│       ├── limine-bios-cd.bin    # BIOS El Torito entry
+│       ├── kernel.elf            # OS_5P kernel
+│       ├── limine-uefi-cd.bin    # UEFI El Torito entry
+│       ├── limine.conf           # Main Limine configuration (BIOS lookup copy)
+│       ├── MiSans.ttf            # Passed to the kernel as a Limine module
+│       └── WALL.RGB              # Raw default wallpaper frame module
 ├── EFI\
 │   └── BOOT\
-│       ├── BOOTX64.EFI           # Limine UEFI 引导管理程序
-│       └── limine.conf           # Limine 主配置
-├── casper/                       # Live 核心目录，最重要
-│   ├── filesystem.squashfs       # 主 rootfs 压缩镜像（live 系统本体）
-│   ├── initrd.img                # 初始化内存盘
-│   ├── kernel.elf                # OS_5P 内核
+│       ├── BOOTX64.EFI           # Limine UEFI boot manager
+│       └── limine.conf           # Main Limine configuration
+├── casper/                       # Core Live system directory, most important
+│   ├── filesystem.squashfs       # Main rootfs compressed image (Live system itself)
+│   ├── initrd.img                # Initial RAM disk
+│   ├── kernel.elf                # OS_5P kernel
 │   ├── manifest
-│   ├── vga10h.kext               # 通用内核态显卡驱动（=int 10h），不是 Ring3 驱动服务包，是 OS_5P kext，仅第一阶段安装使用
+│   ├── vga10h.kext               # Generic kernel-mode graphics driver (= int 10h), not a Ring3 driver service package. It is an OS_5P kext and is only used during the first-stage installation.
 │   ├── README.diskdefines
 │   └── uuid
 ├── dists/
@@ -148,7 +156,7 @@ iso-root/
 │   ├── casper-uuid-generic
 │   ├── info
 │   └── README
-├── preseed/                      # 自动化安装预置脚本
+├── preseed/                      # Automated installation preconfiguration scripts
 │   └── os.seed
 ├── amd64/                        # = i386
 ├── README.html
@@ -158,73 +166,73 @@ iso-root/
 
 ---
 
-### ESP 示例
+### ESP Example
 
-```esp
+```text
 ├── boot\
 │   └── limine\
 │       ├── limine-bios.sys       # Limine BIOS stage 3
-│       ├── limine-bios-cd.bin    # BIOS El Torito 入口
-│       ├── kernel.elf            # OS_5P 内核
-│       ├── limine-uefi-cd.bin    # UEFI El Torito 入口
-│       ├── limine.conf           # Limine 主配置（BIOS 查找副本）
-│       ├── MiSans.ttf            # 作为 Limine 模块传给内核
-│       └── WALL.RGB              # 默认壁纸原始帧模块
+│       ├── limine-bios-cd.bin    # BIOS El Torito entry
+│       ├── kernel.elf            # OS_5P kernel
+│       ├── limine-uefi-cd.bin    # UEFI El Torito entry
+│       ├── limine.conf           # Main Limine configuration (BIOS lookup copy)
+│       ├── MiSans.ttf            # Passed to the kernel as a Limine module
+│       └── WALL.RGB              # Raw default wallpaper frame module
 ├── EFI\
 │   └── BOOT\
-│       ├── BOOTX64.EFI           # Limine UEFI 引导管理程序
-│       └── limine.conf           # Limine 主配置
+│       ├── BOOTX64.EFI           # Limine UEFI boot manager
+│       └── limine.conf           # Main Limine configuration
 ```
 
---
+---
 
-### Disk 示例
+### Disk Example
 
-```disk
+```text
 /
-├── bin                           # 基础用户命令（ls、cat、cp 等，单用户模式可用）
-├── boot                          # 引导文件：内核 OS_5P、initramfs、Limine 引导
-├── dev                           # 设备文件：硬盘、串口、tty、null、zero
-│   ├── sda                       # SATA磁盘
-│   ├── sda1                      # 磁盘分区
-│   ├── tty1                      # 终端
-│   └── null                      # 空设备
-├── etc                           # 全局配置文件
-│   ├── passwd                    # 用户列表
-│   ├── group                     # 用户组
-│   ├── fstab                     # 挂载表
-│   ├── hosts                     # 域名解析
-│   └── systemd/                  # systemd服务配置
-├── home                          # 普通用户家目录
+├── bin                           # Basic user commands (ls, cat, cp, etc.; available in single-user mode)
+├── boot                          # Boot files: OS_5P kernel, initramfs, Limine boot files
+├── dev                           # Device files: disks, serial ports, TTYs, null, zero
+│   ├── sda                       # SATA disk
+│   ├── sda1                      # Disk partition
+│   ├── tty1                      # Terminal
+│   └── null                      # Null device
+├── etc                           # Global configuration files
+│   ├── passwd                    # User list
+│   ├── group                     # User groups
+│   ├── fstab                     # Filesystem mount table
+│   ├── hosts                     # Hostname resolution
+│   └── systemd/                  # systemd service configuration
+├── home                          # Regular users' home directories
 │   └── user/
-├── lib                           # 32位共享库、内核模块依赖库
-├── lib64                         # 64位共享库
-├── media                         # 自动挂载的可移动介质（U盘、光盘）
-├── mnt                           # 手动临时挂载点
-├── opt                           # 第三方大型软件（可选安装）
-├── proc                          # 虚拟文件系统，内核运行信息（不占磁盘）
+├── lib                           # 32-bit shared libraries and kernel module dependency libraries
+├── lib64                         # 64-bit shared libraries
+├── media                         # Automatically mounted removable media (USB drives, optical discs)
+├── mnt                           # Temporary manual mount points
+├── opt                           # Optional third-party large software packages
+├── proc                          # Virtual filesystem containing kernel runtime information (does not occupy disk space)
 │   ├── cpuinfo
 │   ├── meminfo
-│   └── [pid]/                    # 进程目录
-├── root                          # root超级用户家目录
-├── run                           # 运行时临时文件、套接字（重启清空）
-├── sbin                          # 系统管理员命令（fdisk、mkfs、ifconfig）
-├── srv                           # 站点服务数据（ftp、web服务存放）
-├── sys                           # 内核硬件信息虚拟文件系统（sysfs）
-├── tmp                           # 临时文件，系统定期清理
-├── usr                           # 用户程序资源（Unix System Resources）
+│   └── [pid]/                    # Process directories
+├── root                          # Root superuser's home directory
+├── run                           # Runtime temporary files and sockets (cleared on reboot)
+├── sbin                          # System administration commands (fdisk, mkfs, ifconfig)
+├── srv                           # Site service data (FTP, web services, etc.)
+├── sys                           # Virtual filesystem containing kernel hardware information (sysfs)
+├── tmp                           # Temporary files, periodically cleaned by the system
+├── usr                           # User program resources (Unix System Resources)
 │   ├── bin
 │   ├── sbin
 │   ├── lib
 │   ├── lib64
-│   ├── share                     # 文档、man手册、图标
-│   ├── include                   # C 头文件
-│   └── local                     # 管理员自行编译安装的软件
-└── var                           # 动态可变数据
-    ├── log                       # 系统日志
-    ├── cache                     # 软件缓存
-    ├── spool                     # 打印、邮件队列
-    └── tmp                       # 持久一点的临时文件
+│   ├── share                     # Documentation, man pages, icons
+│   ├── include                   # C header files
+│   └── local                     # Software independently compiled and installed by administrators
+└── var                           # Variable data
+    ├── log                       # System logs
+    ├── cache                     # Software caches
+    ├── spool                     # Print and mail queues
+    └── tmp                       # Relatively persistent temporary files
 ```
 
 ---
@@ -289,7 +297,7 @@ The ISO is built with Limine's hybrid BIOS/UEFI El Torito images (`third_party/l
 
 **OS_5P composition.** OS_5P is the hybrid kernel and `KERNEL.ELF` is its image. Yuanshuo owns CPU, memory, scheduling and IPC; IO/287 (C++, in-kernel, IOKit role) owns the device tree, properties and driver matching, with a PCI backend today; the BSD layer is the FreeBSD 15.1 implementation of **VFS, TCP/IP, cdev, pf and NFS**, statically linked into the same image (rule 51), in-kernel for cdev/pf/NFS/TCP and through the vnode layer for VFS. Until the personality's vnode layer runs, the core keeps a transitional provider behind `vfs_set_provider()` — the personality registers its own `struct zx_vfs_provider` through the service table (`core_abi.h` v4) and every path operation then routes to it. Self-written code in the BSD areas is limited to the transitional boot path and the IPC/descriptor plumbing that already exists (AF_UNIX sockets, zfd). Hardware drivers live in Ring3 `/bin/drivers.udrv` (Ada + C), sharing four physical pages (`kernel/include/dev.h`) for block I/O, RTC, input rings and kernel logs; `/bin/ext4fs` holds the trusted block capability. Rule 9 requires the Yuanshuo core's own binary to be driver-free and application-free; it does not forbid IO/287 or BSD drivers in OS_5P. Desktop and application code never go into `KERNEL.ELF`.
 
-**Addressing and ABI.** Kernel VMA `0xffffffff80000000`, kernel stack top `0xffffffff87f00000` (a 128 MiB window: the FreeBSD personality's bss needs ~88 MiB), kernel heap `0xffffffff90000000`; physical memory is identity-mapped up to 64 GiB. User images load in `[1 TiB, 1 TiB + 1 GiB)`; user stack top is `0x10100000000` (32 pages). The initial stack is `argc`, `argv`, a default `envp` (`PATH=/bin:/usr/bin`, `HOME=/root`, `USER=root`, `SHELL=/bin/csh`, `TERM=zhaoxu`) and an auxv carrying `AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY/UID/EUID/GID/EGID/RANDOM/EXECFN`, so a C library can start without help; `kernel/proc/elf_loader.c` maps ET_EXEC segments, sets `brk` after the highest segment, and ZXE images ignore everything past `argv`. Syscalls are `int 0x80`, `rax` = number, `rdi/rsi/rdx/r10` = args; numbers live in `kernel/proc/syscall.c` and `user/userlib.h` and must stay identical (currently 0–112; `SYS_INSTALL_ERROR` is 68, `SYS_REBOOT` 69, `SYS_INSTALL_PROGRESS` 70, `SYS_INSTALL_CONFIG` 71, `SYS_FORK` 72, `SYS_EXEC` 73, `SYS_PIPE` 74, `SYS_DUP2` 75, `SYS_IOCTL` 76, `SYS_STAT` 77, `SYS_GETPPID` 78, `SYS_CONSOLE_COLOR` 79, `SYS_PTY` 80, `SYS_KLOG` 81, `SYS_MKDIR` 82, `SYS_RMDIR` 83, `SYS_RENAME` 84, then the glibc-facing block: `SYS_BRK` 85, `SYS_MPROTECT` 86, `SYS_MADVISE` 87, `SYS_ARCH_PRCTL` 88, `SYS_SET_TID_ADDRESS` 89, `SYS_GETTID` 90, `SYS_EXIT_GROUP` 91, `SYS_FUTEX` 92, `SYS_RT_SIGACTION` 93, `SYS_RT_SIGPROCMASK` 94, `SYS_RT_SIGRETURN` 95, `SYS_TGKILL` 96, `SYS_KILL` 97, `SYS_GETRANDOM` 98, `SYS_CLOCK_GETTIME` 99, `SYS_SET_ROBUST_LIST` 100, `SYS_PRLIMIT64` 101, `SYS_GETRLIMIT` 102, `SYS_UNAME` 103, `SYS_ACCESS` 104, `SYS_READLINK` 105, `SYS_LAST_ERROR` 112). Calls 0–85 keep the legacy `-1` failure convention with `SYS_LAST_ERROR` returning the recorded errno; 86 and up return `-errno` directly. `mmap` 54 serves memfd mappings unless `fd == -1` with `MAP_ANONYMOUS` (0x20), which selects the per-process anonymous allocator in `kernel/proc/anon.c` (48 GiB window at `1 TiB + 16 GiB`, 128 regions, 512 MiB per mapping). `SYS_KLOG` reads the 64 KiB kernel log ring (`kernel/lib/klog.c`) with the Linux klogctl types; `dmesg` uses it. `SYS_MKDIR`/`SYS_RMDIR`/`SYS_RENAME` route through `vfs_mkdir`/`vfs_rmdir`/`vfs_rename` to the rootfs copy-up layer (ramfs `wramfs_*`; a lower-only file is copied into the upper layer before a rename) or the registered BSD provider. `fork()` copies the caller's pages and descriptor table and resumes the child after the syscall with `rax=0`; `exec()` loads a new image into a fresh address space and rewrites the interrupt frame. `pipe()` is a 64 KiB ring object in `kernel/ipc/pipe.c` shared by two zfd descriptors; `dup2()` installs a descriptor at an exact zfd number or redirects fd 0/1/2. `kernel/proc/tty.c` gives fd 0/1/2 canonical/raw termios, echo, window size 80x25 and FIONREAD; `ioctl(TCGETS/TCSETS/TIOCGWINSZ)` mirrors `kernel/include/tty.h` in `user/userlib.h`. newlib 4.6 is the C library: `tools/newlib.py` builds a PIC x86_64-elf libc with clang, and `user/lib/posix/libgloss.c` plus `crt0.S` implement the syscall stubs and `main(argc, argv, envp)` startup. `NLIBC_BOOT_TEST=1` runs a printf/malloc program and an ncurses screen test. ncurses 6.5 is built out of tree against newlib with `user/lib/posix/include` supplying dirent/glob/termios/ioctl/resource headers; the tty terminfo entry is `initramfs/usr/share/terminfo/z/zhaoxu`. nano is not compiled yet: gnulib's portability headers still conflict with newlib's signal surface.
+**Addressing and ABI.** Kernel VMA `0xffffffff80000000`, kernel stack top `0xffffffff87f00000` (a 128 MiB window: the FreeBSD personality's bss needs ~88 MiB), kernel heap `0xffffffff90000000`; physical memory is identity-mapped up to 64 GiB. User images load in `[1 TiB, 1 TiB + 1 GiB)`; user stack top is `0x10100000000` (32 pages). The initial stack is `argc`, `argv`, a default `envp` (`PATH=/bin:/usr/bin`, `HOME=/root`, `USER=root`, `SHELL=/bin/csh`, `TERM=zhaoxu`) and an auxv carrying `AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY/UID/EUID/GID/EGID/RANDOM/EXECFN`, so a C library can start without help; `kernel/proc/elf_loader.c` maps ET_EXEC segments, sets `brk` after the highest segment, and ZXE images ignore everything past `argv`. Syscalls are `int 0x80`, `rax` = number, `rdi/rsi/rdx/r10` = args; numbers live in `kernel/proc/syscall.c` and `user/userlib.h` and must stay identical (currently 0–147; `SYS_INSTALL_ERROR` is 68, `SYS_REBOOT` 69, `SYS_INSTALL_PROGRESS` 70, `SYS_INSTALL_CONFIG` 71, `SYS_FORK` 72, `SYS_EXEC` 73, `SYS_PIPE` 74, `SYS_DUP2` 75, `SYS_IOCTL` 76, `SYS_STAT` 77, `SYS_GETPPID` 78, `SYS_CONSOLE_COLOR` 79, `SYS_PTY` 80, `SYS_KLOG` 81, `SYS_MKDIR` 82, `SYS_RMDIR` 83, `SYS_RENAME` 84, then the glibc-facing block: `SYS_BRK` 85, `SYS_MPROTECT` 86, `SYS_MADVISE` 87, `SYS_ARCH_PRCTL` 88, `SYS_SET_TID_ADDRESS` 89, `SYS_GETTID` 90, `SYS_EXIT_GROUP` 91, `SYS_FUTEX` 92, `SYS_RT_SIGACTION` 93, `SYS_RT_SIGPROCMASK` 94, `SYS_RT_SIGRETURN` 95, `SYS_TGKILL` 96, `SYS_KILL` 97, `SYS_GETRANDOM` 98, `SYS_CLOCK_GETTIME` 99, `SYS_SET_ROBUST_LIST` 100, `SYS_PRLIMIT64` 101, `SYS_GETRLIMIT` 102, `SYS_UNAME` 103, `SYS_ACCESS` 104, `SYS_READLINK` 105, `SYS_LAST_ERROR` 112, then the Linux ABI batch in `kernel/proc/linux_abi.c`: `SYS_OPENAT` 118, `SYS_NEWFSTATAT` 119, `SYS_FSTAT` 120, `SYS_GETDENTS64` 121, `SYS_READV`/`SYS_WRITEV` 122/123, `SYS_PPOLL` 124, `SYS_SCHED_YIELD` 125, `SYS_GETCWD`/`SYS_CHDIR` 126/127, `SYS_GETUID`–`SYS_GETEGID` 128–131, `SYS_NANOSLEEP`/`SYS_CLOCK_GETRES` 132/133, `SYS_MREMAP` 134, `SYS_PRCTL` 135, `SYS_SIGALTSTACK` 136, `SYS_UNLINKAT`–`SYS_FACCESSAT` 137–140, `SYS_DUP3`/`SYS_PIPE2` 141/142, `SYS_WAIT4` 143, `SYS_GETPGID`–`SYS_SETSID` 144–146, and `SYS_CLONE` 147 in `kernel/proc/clone.c`, which accepts the glibc `CLONE_THREAD|CLONE_VM` combination and leaves `SYS_FORK` for fork-style children). Calls 0–85 keep the legacy `-1` failure convention with `SYS_LAST_ERROR` returning the recorded errno; 86 and up return `-errno` directly. `mmap` 54 serves memfd mappings unless `fd == -1` with `MAP_ANONYMOUS` (0x20), which selects the per-process anonymous allocator in `kernel/proc/anon.c` (48 GiB window at `1 TiB + 16 GiB`, 128 regions, 512 MiB per mapping). `SYS_KLOG` reads the 64 KiB kernel log ring (`kernel/lib/klog.c`) with the Linux klogctl types; `dmesg` uses it. `SYS_MKDIR`/`SYS_RMDIR`/`SYS_RENAME` route through `vfs_mkdir`/`vfs_rmdir`/`vfs_rename` to the rootfs copy-up layer (ramfs `wramfs_*`; a lower-only file is copied into the upper layer before a rename) or the registered BSD provider. The VFS open-file table is per process (`struct process::vfs_files`, descriptors 3–34, 32 entries in `kernel/include/vfs.h`); `fork()` copies the caller's pages and descriptor table and resumes the child after the syscall with `rax=0`; `exec()` loads a new image into a fresh address space and rewrites the interrupt frame. `pipe()` is a 64 KiB ring object in `kernel/ipc/pipe.c` shared by two zfd descriptors; `dup2()` installs a descriptor at an exact zfd number or redirects fd 0/1/2. `kernel/proc/tty.c` gives fd 0/1/2 canonical/raw termios, echo, window size 80x25 and FIONREAD; `ioctl(TCGETS/TCSETS/TIOCGWINSZ)` mirrors `kernel/include/tty.h` in `user/userlib.h`. newlib 4.6 is the C library: `tools/newlib.py` builds a PIC x86_64-elf libc with clang, and `user/lib/posix/libgloss.c` plus `crt0.S` implement the syscall stubs and `main(argc, argv, envp)` startup. `NLIBC_BOOT_TEST=1` runs a printf/malloc program and an ncurses screen test. ncurses 6.5 is built out of tree against newlib with `user/lib/posix/include` supplying dirent/glob/termios/ioctl/resource headers; the tty terminfo entry is `initramfs/usr/share/terminfo/z/zhaoxu`. nano is not compiled yet: gnulib's portability headers still conflict with newlib's signal surface.
 
 **New IPC layer (M0).** `kernel/ipc/zfd.c` is a per-process descriptor table starting at 64 (`ZFD_BASE`), separate from legacy VFS descriptors 3–18. `unix_socket.c` implements AF_UNIX stream endpoints (`socket/bind/listen/connect/accept/socketpair`, 64 KiB receive rings, blocking via 1 ms scheduler sleeps). `memfd.c` provides shared-memory files with `mmap/munmap` at `1 TiB + 2 GiB`. `proc/io_syscall.c` carries Linux-compatible `sockaddr_un`/`iovec`/`msghdr`/`cmsghdr` layouts, `SCM_RIGHTS` (memfd only), `poll`, and `fcntl(O_NONBLOCK)`. `SCM_RIGHTS`-transferred descriptors are refcounted, not copied. `eventfd.c`, `timerfd.c`, and `epoll.c` add the event-loop objects behind syscalls 61–67; epoll registrations are level-triggered and capped at 32 per object. Named-port control messages are capped at `IPC_MSG_MAX` (256 bytes) and the ADE desktop protocol carries up to `ADE_TEXT_MAX` (160 bytes, including the terminator) per text command; `ade_text` truncates on a UTF-8 boundary.
 

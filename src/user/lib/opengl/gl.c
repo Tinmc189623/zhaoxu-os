@@ -23,7 +23,7 @@ struct gl_vertex {
 
 #define GL_MAX_TEXTURES 32
 #define GL_MAX_TEXTURE_DIM 512
-#define GL_MAX_LIGHTS 8
+#define GL_MAX_LIGHT_COUNT 8
 
 struct gl_texture {
     int used;
@@ -77,7 +77,7 @@ static GLenum g_texenv = GL_MODULATE;
 static GLfloat g_texcoord[2];
 static GLfloat g_normal[3] = {0, 0, 1};
 
-static struct gl_light g_lights[GL_MAX_LIGHTS];
+static struct gl_light g_lights[GL_MAX_LIGHT_COUNT];
 static GLfloat g_light_model_ambient[4] = {0.2f, 0.2f, 0.2f, 1.0f};
 static GLfloat g_material_ambient[4] = {0.2f, 0.2f, 0.2f, 1.0f};
 static GLfloat g_material_diffuse[4] = {0.8f, 0.8f, 0.8f, 1.0f};
@@ -97,6 +97,119 @@ static GLint g_scissor_x;
 static GLint g_scissor_y;
 static GLsizei g_scissor_w;
 static GLsizei g_scissor_h;
+
+/* Raster state that the classic fixed-function pipeline exposes. */
+static int g_depth_mask = 1;
+static int g_color_mask[4] = {1, 1, 1, 1};
+static GLfloat g_clear_depth = 1.0f;
+static GLfloat g_depth_near;
+static GLfloat g_depth_far = 1.0f;
+static GLenum g_polygon_mode = GL_FILL;
+static GLfloat g_polygon_factor;
+static GLfloat g_polygon_units;
+static GLfloat g_line_width = 1.0f;
+static GLfloat g_point_size = 1.0f;
+static GLint g_unpack_alignment = 4;
+static GLint g_pack_alignment = 4;
+
+/* Fog: per-vertex distance blend before rasterization. */
+static int g_fog;
+static GLenum g_fog_mode = GL_LINEAR;
+static GLfloat g_fog_color[4] = {0, 0, 0, 1};
+static GLfloat g_fog_start;
+static GLfloat g_fog_end = 1;
+static GLfloat g_fog_density = 1;
+
+/* Client-side vertex arrays (GL_FLOAT storage). */
+#define GL_MAX_CLIENT_ARRAYS 4
+static int g_client_vertex_array;
+static int g_client_color_array;
+static int g_client_normal_array;
+static int g_client_texcoord_array;
+static const void *g_vertex_pointer;
+static const void *g_color_pointer;
+static const void *g_normal_pointer;
+static const void *g_texcoord_pointer;
+static GLint g_vertex_stride;
+static GLint g_color_stride;
+static GLint g_normal_stride;
+static GLint g_texcoord_stride;
+static GLint g_vertex_size = 3;
+static GLint g_color_size = 4;
+static GLint g_texcoord_size = 2;
+
+/* Display lists: a compact bytecode of the immediate-mode calls. */
+#define GL_MAX_LISTS 64
+
+static struct {
+    int used;
+    unsigned char *data;
+    unsigned long length;
+    unsigned long capacity;
+} g_lists[GL_MAX_LISTS];
+static int g_list_compile;          /* 0 none, 1 compile, 2 compile+execute */
+static int g_list_target;
+static int g_list_replaying;
+
+enum {
+    LIST_BEGIN = 1,
+    LIST_END,
+    LIST_VERTEX,
+    LIST_COLOR,
+    LIST_NORMAL,
+    LIST_TEXCOORD,
+    LIST_MATRIX_MODE,
+    LIST_LOAD_IDENTITY,
+    LIST_PUSH,
+    LIST_POP,
+    LIST_TRANSLATE,
+    LIST_ROTATE,
+    LIST_SCALE,
+    LIST_ENABLE,
+    LIST_DISABLE,
+    LIST_BIND_TEXTURE,
+    LIST_CALL
+};
+
+static int list_append(unsigned op, const void *payload, unsigned long bytes)
+{
+    if (!g_list_compile || g_list_replaying)
+        return 0;
+    if (g_list_target < 0 || g_list_target >= GL_MAX_LISTS)
+        return 0;
+    typeof(g_lists[0]) *list = &g_lists[g_list_target];
+    unsigned long needed = list->length + 8 + bytes;
+    if (needed > list->capacity) {
+        unsigned long capacity = list->capacity ? list->capacity * 2 : 256;
+        while (capacity < needed)
+            capacity *= 2;
+        unsigned char *grown = malloc(capacity);
+        if (!grown)
+            return 0;
+        if (list->length)
+            memcpy(grown, list->data, list->length);
+        if (list->data)
+            free(list->data);
+        list->data = grown;
+        list->capacity = capacity;
+    }
+    memcpy(list->data + list->length, &op, 4);
+    memcpy(list->data + list->length + 4, &bytes, 4);
+    if (bytes)
+        memcpy(list->data + list->length + 8, payload, bytes);
+    list->length = needed;
+    return g_list_compile == 1;
+}
+
+static int list_put_floats(unsigned op, const float *values, int count)
+{
+    return list_append(op, values, (unsigned long)count * sizeof(float));
+}
+
+static int list_put_u32(unsigned op, unsigned int value)
+{
+    return list_append(op, &value, sizeof(value));
+}
 
 static GLenum g_begin_mode;
 static int g_begin_active;
@@ -149,6 +262,22 @@ static float gl_pow(float base, float exponent)
     while (count-- > 0)
         result *= base;
     return result;
+}
+
+/* e^x by Taylor series around zero; fog densities stay small. */
+static float gl_exp(float x)
+{
+    if (x > 20)
+        return 1e9f;
+    if (x < -20)
+        return 0;
+    float term = 1;
+    float sum = 1;
+    for (int i = 1; i < 20; i++) {
+        term *= x / (float)i;
+        sum += term;
+    }
+    return sum;
 }
 
 /* Normalise a three-component vector in place. */
@@ -272,7 +401,7 @@ static void shade_vertex(const GLfloat eye[4], const GLfloat normal_object[3],
         result[i] = g_material_emission[i] +
                     g_material_ambient[i] * g_light_model_ambient[i];
 
-    for (int i = 0; i < GL_MAX_LIGHTS; i++) {
+    for (int i = 0; i < GL_MAX_LIGHT_COUNT; i++) {
         if (!g_lights[i].enabled)
             continue;
         float direction[3];
@@ -505,12 +634,13 @@ void glClear(GLbitfield mask)
         if (max_y > g_height) max_y = g_height;
     }
     unsigned int color = pack_color(g_clear);
+    unsigned short clear_depth = (unsigned short)(g_clear_depth * 65535.0f);
     for (int y = min_y; y < max_y; y++) {
         for (int x = min_x; x < max_x; x++) {
             if (mask & GL_COLOR_BUFFER_BIT)
                 g_pixels[y * g_width + x] = color;
             if ((mask & GL_DEPTH_BUFFER_BIT) && g_depth)
-                g_depth[y * g_width + x] = 0xFFFF;
+                g_depth[y * g_width + x] = clear_depth;
         }
     }
 }
@@ -531,6 +661,8 @@ void glViewport(GLint x, GLint y, GLsizei width, GLsizei height)
 /* Enable one fixed-function capability, including lights 0..7. */
 void glEnable(GLenum capability)
 {
+    if (list_put_u32(LIST_ENABLE, (unsigned int)capability))
+        return;
     if (capability == GL_DEPTH_TEST)
         g_depth_test = 1;
     else if (capability == GL_CULL_FACE)
@@ -545,8 +677,15 @@ void glEnable(GLenum capability)
         g_alpha_test = 1;
     else if (capability == GL_SCISSOR_TEST)
         g_scissor_test = 1;
+    else if (capability == GL_FOG)
+        g_fog = 1;
     else if (capability >= GL_LIGHT0 && capability <= GL_LIGHT7)
         g_lights[capability - GL_LIGHT0].enabled = 1;
+    else if (capability == GL_POLYGON_OFFSET_FILL ||
+             capability == GL_POLYGON_OFFSET_LINE ||
+             capability == GL_POLYGON_OFFSET_POINT ||
+             capability == GL_NORMALIZE)
+        ; /* tracked implicitly; the raster path always normalises */
     else
         set_error(GL_INVALID_ENUM);
 }
@@ -554,6 +693,8 @@ void glEnable(GLenum capability)
 /* Disable one fixed-function capability. */
 void glDisable(GLenum capability)
 {
+    if (list_put_u32(LIST_DISABLE, (unsigned int)capability))
+        return;
     if (capability == GL_DEPTH_TEST)
         g_depth_test = 0;
     else if (capability == GL_CULL_FACE)
@@ -568,8 +709,15 @@ void glDisable(GLenum capability)
         g_alpha_test = 0;
     else if (capability == GL_SCISSOR_TEST)
         g_scissor_test = 0;
+    else if (capability == GL_FOG)
+        g_fog = 0;
     else if (capability >= GL_LIGHT0 && capability <= GL_LIGHT7)
         g_lights[capability - GL_LIGHT0].enabled = 0;
+    else if (capability == GL_POLYGON_OFFSET_FILL ||
+             capability == GL_POLYGON_OFFSET_LINE ||
+             capability == GL_POLYGON_OFFSET_POINT ||
+             capability == GL_NORMALIZE)
+        ;
     else
         set_error(GL_INVALID_ENUM);
 }
@@ -586,6 +734,8 @@ void glShadeModel(GLenum mode) { g_shade = mode; }
 /* Select the modelview or projection stack for the matrix calls below. */
 void glMatrixMode(GLenum mode)
 {
+    if (list_put_u32(LIST_MATRIX_MODE, (unsigned int)mode))
+        return;
     if (mode != GL_MODELVIEW && mode != GL_PROJECTION && mode != GL_TEXTURE) {
         set_error(GL_INVALID_ENUM);
         return;
@@ -594,11 +744,18 @@ void glMatrixMode(GLenum mode)
 }
 
 /* Replace the active matrix with the identity. */
-void glLoadIdentity(void) { identity(current_matrix()); }
+void glLoadIdentity(void)
+{
+    if (list_append(LIST_LOAD_IDENTITY, 0, 0))
+        return;
+    identity(current_matrix());
+}
 
 /* Duplicate the active matrix onto the next stack slot. */
 void glPushMatrix(void)
 {
+    if (list_append(LIST_PUSH, 0, 0))
+        return;
     if (g_matrix_mode == GL_PROJECTION) {
         if (g_proj_top + 1 >= GL_MAX_STACK) {
             set_error(GL_INVALID_OPERATION);
@@ -621,6 +778,8 @@ void glPushMatrix(void)
 /* Restore the matrix saved by the matching glPushMatrix. */
 void glPopMatrix(void)
 {
+    if (list_append(LIST_POP, 0, 0))
+        return;
     if (g_matrix_mode == GL_PROJECTION) {
         if (g_proj_top > 0)
             g_proj_top--;
@@ -651,6 +810,9 @@ void glMultMatrixf(const GLfloat *matrix)
 /* Append a translation to the active matrix. */
 void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
 {
+    GLfloat values[3] = {x, y, z};
+    if (list_put_floats(LIST_TRANSLATE, values, 3))
+        return;
     GLfloat m[16];
     identity(m);
     m[12] = x;
@@ -662,6 +824,9 @@ void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
 /* Append a non-uniform scale to the active matrix. */
 void glScalef(GLfloat x, GLfloat y, GLfloat z)
 {
+    GLfloat values[3] = {x, y, z};
+    if (list_put_floats(LIST_SCALE, values, 3))
+        return;
     GLfloat m[16];
     identity(m);
     m[0] = x;
@@ -673,6 +838,9 @@ void glScalef(GLfloat x, GLfloat y, GLfloat z)
 /* Append a rotation of `angle` degrees around the given axis. */
 void glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z)
 {
+    GLfloat values[4] = {angle, x, y, z};
+    if (list_put_floats(LIST_ROTATE, values, 4))
+        return;
     float length = gl_sqrt(x * x + y * y + z * z);
     if (length == 0) {
         set_error(GL_INVALID_VALUE);
@@ -741,6 +909,9 @@ void glOrtho(GLfloat left, GLfloat right, GLfloat bottom, GLfloat top,
 /* Set the current vertex colour, which is captured at glVertex time. */
 void glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
+    GLfloat values[4] = {red, green, blue, alpha};
+    if (list_put_floats(LIST_COLOR, values, 4))
+        return;
     g_color[0] = red;
     g_color[1] = green;
     g_color[2] = blue;
@@ -782,6 +953,8 @@ void glGenTextures(GLsizei count, GLuint *textures)
 /* Bind a texture name to the 2D target; 0 restores the untextured state. */
 void glBindTexture(GLenum target, GLuint texture)
 {
+    if (list_put_u32(LIST_BIND_TEXTURE, texture))
+        return;
     if (target != GL_TEXTURE_2D) {
         set_error(GL_INVALID_ENUM);
         return;
@@ -927,6 +1100,9 @@ void glTexEnvi(GLenum target, GLenum name, GLint value)
 /* Set the texture coordinate used by the next vertex. */
 void glTexCoord2f(GLfloat s, GLfloat t)
 {
+    GLfloat values[2] = {s, t};
+    if (list_put_floats(LIST_TEXCOORD, values, 2))
+        return;
     g_texcoord[0] = s;
     g_texcoord[1] = t;
 }
@@ -934,6 +1110,9 @@ void glTexCoord2f(GLfloat s, GLfloat t)
 /* Set the normal used by the next lit vertex. */
 void glNormal3f(GLfloat x, GLfloat y, GLfloat z)
 {
+    GLfloat values[3] = {x, y, z};
+    if (list_put_floats(LIST_NORMAL, values, 3))
+        return;
     g_normal[0] = x;
     g_normal[1] = y;
     g_normal[2] = z;
@@ -1058,9 +1237,37 @@ void glScissor(GLint x, GLint y, GLsizei width, GLsizei height)
     g_scissor_h = height;
 }
 
+/* Blend the fog colour into a vertex colour using its eye-space distance. */
+static void apply_fog(const GLfloat eye[4], GLfloat color[4])
+{
+    if (!g_fog)
+        return;
+    float distance =
+        gl_sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+    float factor;
+    if (g_fog_mode == GL_EXP) {
+        factor = gl_exp(-g_fog_density * distance);
+    } else if (g_fog_mode == GL_EXP2) {
+        float d = g_fog_density * distance;
+        factor = gl_exp(-d * d);
+    } else {
+        float span = g_fog_end - g_fog_start;
+        factor = span > 0 ? (g_fog_end - distance) / span : 0;
+    }
+    if (factor < 0)
+        factor = 0;
+    if (factor > 1)
+        factor = 1;
+    for (int i = 0; i < 3; i++)
+        color[i] = color[i] * factor + g_fog_color[i] * (1 - factor);
+}
+
 /* Transform and record one vertex; the colour is copied from current state. */
 void glVertex4f(GLfloat x, GLfloat y, GLfloat z, GLfloat w)
 {
+    GLfloat values[4] = {x, y, z, w};
+    if (list_put_floats(LIST_VERTEX, values, 4))
+        return;
     if (!g_begin_active) {
         set_error(GL_INVALID_OPERATION);
         return;
@@ -1090,6 +1297,7 @@ void glVertex4f(GLfloat x, GLfloat y, GLfloat z, GLfloat w)
         vertex->color[2] = g_color[2];
         vertex->color[3] = g_color[3];
     }
+    apply_fog(eye, vertex->color);
     vertex->texcoord[0] = g_texcoord[0];
     vertex->texcoord[1] = g_texcoord[1];
     vertex->invw = vertex->clip[3] != 0 ? 1.0f / vertex->clip[3] : 1.0f;
@@ -1110,6 +1318,8 @@ void glVertex2f(GLfloat x, GLfloat y)
 /* Start a primitive batch; the mode is one of the GL_POINTS..GL_QUADS set. */
 void glBegin(GLenum mode)
 {
+    if (list_put_u32(LIST_BEGIN, (unsigned int)mode))
+        return;
     if (g_begin_active) {
         set_error(GL_INVALID_OPERATION);
         return;
@@ -1142,6 +1352,15 @@ static void put_pixel(int x, int y, unsigned short depth, const float rgba[4])
         return;
 
     int index = y * g_width + x;
+    if (g_polygon_units || g_polygon_factor) {
+        int bias = (int)(g_polygon_units * 65535.0f);
+        int adjusted = (int)depth + bias;
+        if (adjusted < 0)
+            adjusted = 0;
+        if (adjusted > 65535)
+            adjusted = 65535;
+        depth = (unsigned short)adjusted;
+    }
     if (g_depth_test && g_depth) {
         unsigned short old = g_depth[index];
         int keep;
@@ -1161,7 +1380,8 @@ static void put_pixel(int x, int y, unsigned short depth, const float rgba[4])
         }
         if (!keep)
             return;
-        g_depth[index] = depth;
+        if (g_depth_mask)
+            g_depth[index] = depth;
     }
 
     float source[4] = {rgba[0], rgba[1], rgba[2], rgba[3]};
@@ -1203,7 +1423,24 @@ static void put_pixel(int x, int y, unsigned short depth, const float rgba[4])
         source[3] = source[3] + dst[3] * (1 - source[3]);
     }
 
-    g_pixels[index] = pack_color(source);
+    unsigned int packed = pack_color(source);
+    unsigned int mask = (g_color_mask[0] ? 0x00FF0000u : 0) |
+                        (g_color_mask[1] ? 0x0000FF00u : 0) |
+                        (g_color_mask[2] ? 0x000000FFu : 0) |
+                        (g_color_mask[3] ? 0xFF000000u : 0);
+    g_pixels[index] = (packed & mask) | (g_pixels[index] & ~mask);
+}
+
+/* Window-space depth including the glDepthRange mapping. */
+static unsigned short depth_value(float z)
+{
+    float window = (z + 1) * 0.5f;
+    float mapped = g_depth_near + window * (g_depth_far - g_depth_near);
+    if (mapped < 0)
+        mapped = 0;
+    if (mapped > 1)
+        mapped = 1;
+    return (unsigned short)(mapped * 65535.0f);
 }
 
 static void draw_point(const struct gl_vertex *vertex)
@@ -1216,34 +1453,58 @@ static void draw_point(const struct gl_vertex *vertex)
     float z = vertex->clip[2] * inv;
     int sx = g_vp_x + (int)((x + 1) * 0.5f * g_vp_w);
     int sy = g_vp_y + (int)((1 - y) * 0.5f * g_vp_h);
-    put_pixel(sx, sy, (unsigned short)((z + 1) * 0.5f * 65535.0f),
-              vertex->color);
+    int size = (int)(g_point_size + 0.5f);
+    if (size < 1)
+        size = 1;
+    int origin = (size - 1) / 2;
+    for (int dy = 0; dy < size; dy++)
+        for (int dx = 0; dx < size; dx++)
+            put_pixel(sx - origin + dx, sy - origin + dy, depth_value(z),
+                      vertex->color);
+}
+
+static void draw_line_offset(const struct gl_vertex *a,
+                             const struct gl_vertex *b, int offset)
+{
+    float ax = a->clip[0] / a->clip[3];
+    float ay = a->clip[1] / a->clip[3];
+    float az = a->clip[2] / a->clip[3];
+    float bx = b->clip[0] / b->clip[3];
+    float by = b->clip[1] / b->clip[3];
+    float bz = b->clip[2] / b->clip[3];
+    int x0 = g_vp_x + (int)((ax + 1) * 0.5f * g_vp_w);
+    int y0 = g_vp_y + (int)((1 - ay) * 0.5f * g_vp_h) + offset;
+    int x1 = g_vp_x + (int)((bx + 1) * 0.5f * g_vp_w);
+    int y1 = g_vp_y + (int)((1 - by) * 0.5f * g_vp_h) + offset;
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    int steps = dx > dy ? dx : dy;
+    if (steps == 0) {
+        put_pixel(x0, y0, depth_value(az), a->color);
+        return;
+    }
+    for (int i = 0; i <= steps; i++) {
+        int x = x0 + (x1 - x0) * i / steps;
+        int y = y0 + (y1 - y0) * i / steps;
+        float t = (float)i / (float)steps;
+        float z = az + (bz - az) * t;
+        float color[4];
+        for (int k = 0; k < 4; k++)
+            color[k] = a->color[k] + (b->color[k] - a->color[k]) * t;
+        put_pixel(x, y, depth_value(z), color);
+    }
 }
 
 static void draw_line(const struct gl_vertex *a, const struct gl_vertex *b)
 {
     if (a->clip[3] <= 0 || b->clip[3] <= 0)
         return;
-    float ax = a->clip[0] / a->clip[3];
-    float ay = a->clip[1] / a->clip[3];
-    float bx = b->clip[0] / b->clip[3];
-    float by = b->clip[1] / b->clip[3];
-    int x0 = g_vp_x + (int)((ax + 1) * 0.5f * g_vp_w);
-    int y0 = g_vp_y + (int)((1 - ay) * 0.5f * g_vp_h);
-    int x1 = g_vp_x + (int)((bx + 1) * 0.5f * g_vp_w);
-    int y1 = g_vp_y + (int)((1 - by) * 0.5f * g_vp_h);
-    int dx = x1 > x0 ? x1 - x0 : x0 - x1;
-    int dy = y1 > y0 ? y1 - y0 : y0 - y1;
-    int steps = dx > dy ? dx : dy;
-    if (steps == 0) {
-        draw_point(a);
-        return;
-    }
-    for (int i = 0; i <= steps; i++) {
-        int x = x0 + (x1 - x0) * i / steps;
-        int y = y0 + (y1 - y0) * i / steps;
-        put_pixel(x, y, 0, a->color);
-    }
+    int width = (int)(g_line_width + 0.5f);
+    if (width < 1)
+        width = 1;
+    int start = -(width - 1) / 2;
+    for (int i = 0; i < width; i++)
+        draw_line_offset(a, b, start + i);
 }
 
 static float edge(float ax, float ay, float bx, float by, float px, float py)
@@ -1254,6 +1515,18 @@ static float edge(float ax, float ay, float bx, float by, float px, float py)
 static void draw_triangle(const struct gl_vertex *va, const struct gl_vertex *vb,
                           const struct gl_vertex *vc)
 {
+    if (g_polygon_mode == GL_LINE) {
+        draw_line(va, vb);
+        draw_line(vb, vc);
+        draw_line(vc, va);
+        return;
+    }
+    if (g_polygon_mode == GL_POINT) {
+        draw_point(va);
+        draw_point(vb);
+        draw_point(vc);
+        return;
+    }
     const struct gl_vertex *input[4] = {va, vb, vc, 0};
     int count = 0;
 
@@ -1392,8 +1665,7 @@ static void draw_triangle(const struct gl_vertex *va, const struct gl_vertex *vb
                             color[k] *= texel[k];
                     }
                 }
-                put_pixel(x, y, (unsigned short)((z + 1) * 0.5f * 65535.0f),
-                          color);
+                put_pixel(x, y, depth_value(z), color);
             }
         }
     }
@@ -1402,6 +1674,8 @@ static void draw_triangle(const struct gl_vertex *va, const struct gl_vertex *vb
 /* Rasterize the recorded batch according to the glBegin mode. */
 void glEnd(void)
 {
+    if (list_append(LIST_END, 0, 0))
+        return;
     if (!g_begin_active) {
         set_error(GL_INVALID_OPERATION);
         return;
@@ -1492,5 +1766,829 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
             out[(row * width + column) * 4 + 2] = (GLubyte)(color & 0xFF);
             out[(row * width + column) * 4 + 3] = 0xFF;
         }
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Query surface                                                       *
+ * ------------------------------------------------------------------ */
+
+const GLubyte *glGetString(GLenum name)
+{
+    if (name == GL_VENDOR)
+        return (const GLubyte *)"Zhaoxu OS";
+    if (name == GL_RENDERER)
+        return (const GLubyte *)"ZOS software rasterizer";
+    if (name == GL_VERSION)
+        return (const GLubyte *)"1.1 Zhaoxu";
+    if (name == GL_EXTENSIONS)
+        return (const GLubyte *)"";
+    set_error(GL_INVALID_ENUM);
+    return 0;
+}
+
+void glGetIntegerv(GLenum pname, GLint *params)
+{
+    if (!params)
+        return;
+    switch (pname) {
+    case GL_MAX_TEXTURE_SIZE:
+        params[0] = GL_MAX_TEXTURE_DIM;
+        break;
+    case GL_MAX_LIGHTS:
+        params[0] = GL_MAX_LIGHT_COUNT;
+        break;
+    case GL_MAX_MODELVIEW_STACK_DEPTH:
+        params[0] = GL_MAX_STACK;
+        break;
+    case GL_MAX_PROJECTION_STACK_DEPTH:
+        params[0] = GL_MAX_STACK;
+        break;
+    case GL_MATRIX_MODE:
+        params[0] = (GLint)g_matrix_mode;
+        break;
+    case GL_DEPTH_FUNC:
+        params[0] = (GLint)g_depth_func;
+        break;
+    case GL_CULL_FACE_MODE:
+        params[0] = (GLint)g_cull_face;
+        break;
+    case GL_FRONT_FACE:
+        params[0] = (GLint)g_front_face;
+        break;
+    case GL_SHADE_MODEL:
+        params[0] = (GLint)g_shade;
+        break;
+    case GL_POLYGON_MODE:
+        params[0] = (GLint)g_polygon_mode;
+        params[1] = (GLint)g_polygon_mode;
+        break;
+    case GL_UNPACK_ALIGNMENT:
+        params[0] = g_unpack_alignment;
+        break;
+    case GL_PACK_ALIGNMENT:
+        params[0] = g_pack_alignment;
+        break;
+    case GL_VIEWPORT:
+        params[0] = g_vp_x;
+        params[1] = g_vp_y;
+        params[2] = g_vp_w;
+        params[3] = g_vp_h;
+        break;
+    case GL_SCISSOR_BOX:
+        params[0] = g_scissor_x;
+        params[1] = g_scissor_y;
+        params[2] = g_scissor_w;
+        params[3] = g_scissor_h;
+        break;
+    default:
+        set_error(GL_INVALID_ENUM);
+        break;
+    }
+}
+
+void glGetFloatv(GLenum pname, GLfloat *params)
+{
+    if (!params)
+        return;
+    switch (pname) {
+    case GL_CURRENT_COLOR:
+        params[0] = g_color[0];
+        params[1] = g_color[1];
+        params[2] = g_color[2];
+        params[3] = g_color[3];
+        break;
+    case GL_FOG_COLOR:
+        for (int i = 0; i < 4; i++)
+            params[i] = g_fog_color[i];
+        break;
+    case GL_FOG_START:
+        params[0] = g_fog_start;
+        break;
+    case GL_FOG_END:
+        params[0] = g_fog_end;
+        break;
+    case GL_FOG_DENSITY:
+        params[0] = g_fog_density;
+        break;
+    case GL_LINE_WIDTH:
+        params[0] = g_line_width;
+        break;
+    case GL_POINT_SIZE:
+        params[0] = g_point_size;
+        break;
+    case GL_DEPTH_CLEAR_VALUE:
+        params[0] = g_clear_depth;
+        break;
+    case GL_DEPTH_RANGE:
+        params[0] = g_depth_near;
+        params[1] = g_depth_far;
+        break;
+    case GL_POLYGON_OFFSET_FACTOR:
+        params[0] = g_polygon_factor;
+        break;
+    case GL_POLYGON_OFFSET_UNITS:
+        params[0] = g_polygon_units;
+        break;
+    default: {
+        GLint values[8];
+        glGetIntegerv(pname, values);
+        params[0] = (GLfloat)values[0];
+        break;
+    }
+    }
+}
+
+void glGetBooleanv(GLenum pname, GLboolean *params)
+{
+    if (!params)
+        return;
+    GLint value = 0;
+    switch (pname) {
+    case GL_DEPTH_TEST:
+        value = g_depth_test;
+        break;
+    case GL_CULL_FACE:
+        value = g_cull;
+        break;
+    case GL_LIGHTING:
+        value = g_lighting;
+        break;
+    case GL_BLEND:
+        value = g_blend;
+        break;
+    case GL_ALPHA_TEST:
+        value = g_alpha_test;
+        break;
+    case GL_SCISSOR_TEST:
+        value = g_scissor_test;
+        break;
+    case GL_TEXTURE_2D:
+        value = g_texture_2d;
+        break;
+    case GL_FOG:
+        value = g_fog;
+        break;
+    case GL_DEPTH_WRITEMASK:
+        value = g_depth_mask;
+        break;
+    case GL_COLOR_WRITEMASK:
+        params[0] = (GLboolean)g_color_mask[0];
+        params[1] = (GLboolean)g_color_mask[1];
+        params[2] = (GLboolean)g_color_mask[2];
+        params[3] = (GLboolean)g_color_mask[3];
+        return;
+    default:
+        glGetIntegerv(pname, &value);
+        break;
+    }
+    params[0] = value ? GL_TRUE : GL_FALSE;
+}
+
+GLboolean glIsEnabled(GLenum capability)
+{
+    switch (capability) {
+    case GL_DEPTH_TEST:
+        return g_depth_test ? GL_TRUE : GL_FALSE;
+    case GL_CULL_FACE:
+        return g_cull ? GL_TRUE : GL_FALSE;
+    case GL_LIGHTING:
+        return g_lighting ? GL_TRUE : GL_FALSE;
+    case GL_BLEND:
+        return g_blend ? GL_TRUE : GL_FALSE;
+    case GL_ALPHA_TEST:
+        return g_alpha_test ? GL_TRUE : GL_FALSE;
+    case GL_SCISSOR_TEST:
+        return g_scissor_test ? GL_TRUE : GL_FALSE;
+    case GL_TEXTURE_2D:
+        return g_texture_2d ? GL_TRUE : GL_FALSE;
+    case GL_FOG:
+        return g_fog ? GL_TRUE : GL_FALSE;
+    case GL_VERTEX_ARRAY:
+        return g_client_vertex_array ? GL_TRUE : GL_FALSE;
+    case GL_COLOR_ARRAY:
+        return g_client_color_array ? GL_TRUE : GL_FALSE;
+    case GL_NORMAL_ARRAY:
+        return g_client_normal_array ? GL_TRUE : GL_FALSE;
+    case GL_TEXTURE_COORD_ARRAY:
+        return g_client_texcoord_array ? GL_TRUE : GL_FALSE;
+    default:
+        if (capability >= GL_LIGHT0 && capability <= GL_LIGHT7)
+            return g_lights[capability - GL_LIGHT0].enabled ? GL_TRUE
+                                                             : GL_FALSE;
+        set_error(GL_INVALID_ENUM);
+        return GL_FALSE;
+    }
+}
+
+GLboolean glIsTexture(GLuint texture)
+{
+    if (texture == 0 || texture >= GL_MAX_TEXTURES)
+        return GL_FALSE;
+    return g_textures[texture].used ? GL_TRUE : GL_FALSE;
+}
+
+void glGetTexParameteriv(GLenum target, GLenum pname, GLint *params)
+{
+    (void)target;
+    if (!params)
+        return;
+    struct gl_texture *texture = texture_lookup(g_bound_texture);
+    switch (pname) {
+    case GL_TEXTURE_MIN_FILTER:
+        params[0] = texture ? (GLint)texture->min_filter : GL_NEAREST;
+        break;
+    case GL_TEXTURE_MAG_FILTER:
+        params[0] = texture ? (GLint)texture->mag_filter : GL_NEAREST;
+        break;
+    case GL_TEXTURE_WRAP_S:
+        params[0] = texture ? (GLint)texture->wrap_s : GL_REPEAT;
+        break;
+    case GL_TEXTURE_WRAP_T:
+        params[0] = texture ? (GLint)texture->wrap_t : GL_REPEAT;
+        break;
+    default:
+        set_error(GL_INVALID_ENUM);
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Raster state                                                        *
+ * ------------------------------------------------------------------ */
+
+void glDepthMask(GLboolean flag) { g_depth_mask = flag ? 1 : 0; }
+
+void glColorMask(GLboolean red, GLboolean green, GLboolean blue,
+                 GLboolean alpha)
+{
+    g_color_mask[0] = red ? 1 : 0;
+    g_color_mask[1] = green ? 1 : 0;
+    g_color_mask[2] = blue ? 1 : 0;
+    g_color_mask[3] = alpha ? 1 : 0;
+}
+
+void glClearDepth(GLclampf depth)
+{
+    if (depth < 0)
+        depth = 0;
+    if (depth > 1)
+        depth = 1;
+    g_clear_depth = depth;
+}
+
+void glDepthRange(GLclampf near_value, GLclampf far_value)
+{
+    if (near_value < 0)
+        near_value = 0;
+    if (near_value > 1)
+        near_value = 1;
+    if (far_value < 0)
+        far_value = 0;
+    if (far_value > 1)
+        far_value = 1;
+    g_depth_near = near_value;
+    g_depth_far = far_value;
+}
+
+void glPolygonMode(GLenum face, GLenum mode)
+{
+    (void)face;
+    if (mode != GL_FILL && mode != GL_LINE && mode != GL_POINT) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    g_polygon_mode = mode;
+}
+
+void glPolygonOffset(GLfloat factor, GLfloat units)
+{
+    g_polygon_factor = factor;
+    g_polygon_units = units;
+}
+
+void glLineWidth(GLfloat width)
+{
+    if (width <= 0) {
+        set_error(GL_INVALID_VALUE);
+        return;
+    }
+    g_line_width = width;
+}
+
+void glPointSize(GLfloat size)
+{
+    if (size <= 0) {
+        set_error(GL_INVALID_VALUE);
+        return;
+    }
+    g_point_size = size;
+}
+
+void glPixelStorei(GLenum pname, GLint value)
+{
+    if (pname == GL_UNPACK_ALIGNMENT)
+        g_unpack_alignment = value == 1 || value == 2 || value == 4 ||
+                                     value == 8
+                                 ? value
+                                 : 4;
+    else if (pname == GL_PACK_ALIGNMENT)
+        g_pack_alignment = value == 1 || value == 2 || value == 4 ||
+                                   value == 8
+                               ? value
+                               : 4;
+    else
+        set_error(GL_INVALID_ENUM);
+}
+
+/* ------------------------------------------------------------------ *
+ * Fog                                                                 *
+ * ------------------------------------------------------------------ */
+
+void glFogi(GLenum pname, GLint value)
+{
+    if (pname == GL_FOG_MODE)
+        g_fog_mode = (GLenum)value;
+    else
+        set_error(GL_INVALID_ENUM);
+}
+
+void glFogf(GLenum pname, GLfloat value)
+{
+    switch (pname) {
+    case GL_FOG_START:
+        g_fog_start = value;
+        break;
+    case GL_FOG_END:
+        g_fog_end = value;
+        break;
+    case GL_FOG_DENSITY:
+        g_fog_density = value;
+        break;
+    default:
+        set_error(GL_INVALID_ENUM);
+        break;
+    }
+}
+
+void glFogfv(GLenum pname, const GLfloat *params)
+{
+    if (!params)
+        return;
+    if (pname == GL_FOG_COLOR) {
+        for (int i = 0; i < 4; i++)
+            g_fog_color[i] = params[i];
+    } else {
+        glFogf(pname, params[0]);
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Vector and byte entry points                                        *
+ * ------------------------------------------------------------------ */
+
+void glColor4fv(const GLfloat *color)
+{
+    glColor4f(color[0], color[1], color[2], color[3]);
+}
+
+void glColor3fv(const GLfloat *color)
+{
+    glColor3f(color[0], color[1], color[2]);
+}
+
+void glColor3ub(GLubyte red, GLubyte green, GLubyte blue)
+{
+    glColor3f(red / 255.0f, green / 255.0f, blue / 255.0f);
+}
+
+void glColor4ub(GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
+{
+    glColor4f(red / 255.0f, green / 255.0f, blue / 255.0f, alpha / 255.0f);
+}
+
+void glColor3ubv(const GLubyte *color)
+{
+    glColor3ub(color[0], color[1], color[2]);
+}
+
+void glColor4ubv(const GLubyte *color)
+{
+    glColor4ub(color[0], color[1], color[2], color[3]);
+}
+
+void glVertex2fv(const GLfloat *vertex)
+{
+    glVertex2f(vertex[0], vertex[1]);
+}
+
+void glVertex3fv(const GLfloat *vertex)
+{
+    glVertex3f(vertex[0], vertex[1], vertex[2]);
+}
+
+void glVertex4fv(const GLfloat *vertex)
+{
+    glVertex4f(vertex[0], vertex[1], vertex[2], vertex[3]);
+}
+
+void glNormal3fv(const GLfloat *normal)
+{
+    glNormal3f(normal[0], normal[1], normal[2]);
+}
+
+void glTexCoord2fv(const GLfloat *coord)
+{
+    glTexCoord2f(coord[0], coord[1]);
+}
+
+void glTexParameterf(GLenum target, GLenum name, GLfloat value)
+{
+    glTexParameteri(target, name, (GLint)value);
+}
+
+void glMaterialf(GLenum face, GLenum name, GLfloat value)
+{
+    (void)face;
+    if (name == GL_SHININESS)
+        g_material_shininess = value;
+    else
+        set_error(GL_INVALID_ENUM);
+}
+
+/* ------------------------------------------------------------------ *
+ * Textures: sub-image update                                          *
+ * ------------------------------------------------------------------ */
+
+void glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
+                     GLint yoffset, GLsizei width, GLsizei height,
+                     GLenum format, GLenum type, const void *pixels)
+{
+    if (target != GL_TEXTURE_2D || level != 0 || !pixels ||
+        (format != GL_RGBA && format != GL_RGB) || type != GL_UNSIGNED_BYTE) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    struct gl_texture *texture = texture_lookup(g_bound_texture);
+    if (!texture) {
+        set_error(GL_INVALID_OPERATION);
+        return;
+    }
+    const GLubyte *source = pixels;
+    for (int y = 0; y < height; y++) {
+        int destination_y = yoffset + y;
+        if (destination_y < 0 || destination_y >= texture->height)
+            continue;
+        for (int x = 0; x < width; x++) {
+            int destination_x = xoffset + x;
+            if (destination_x < 0 || destination_x >= texture->width)
+                continue;
+            const GLubyte *texel =
+                source + ((unsigned long)y * width + x) *
+                             (format == GL_RGBA ? 4 : 3);
+            unsigned int red = texel[0];
+            unsigned int green = texel[1];
+            unsigned int blue = texel[2];
+            unsigned int alpha = format == GL_RGBA ? texel[3] : 255;
+            texture->pixels[destination_y * texture->width + destination_x] =
+                (alpha << 24) | (red << 16) | (green << 8) | blue;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Client-side vertex arrays                                           *
+ * ------------------------------------------------------------------ */
+
+void glVertexPointer(GLint size, GLenum type, GLsizei stride,
+                     const void *pointer)
+{
+    if (type != GL_FLOAT || size < 2 || size > 4) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    g_vertex_pointer = pointer;
+    g_vertex_stride = stride;
+    g_vertex_size = size;
+}
+
+void glColorPointer(GLint size, GLenum type, GLsizei stride,
+                    const void *pointer)
+{
+    if (type != GL_FLOAT || size < 3 || size > 4) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    g_color_pointer = pointer;
+    g_color_stride = stride;
+    g_color_size = size;
+}
+
+void glNormalPointer(GLenum type, GLsizei stride, const void *pointer)
+{
+    if (type != GL_FLOAT) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    g_normal_pointer = pointer;
+    g_normal_stride = stride;
+}
+
+void glTexCoordPointer(GLint size, GLenum type, GLsizei stride,
+                       const void *pointer)
+{
+    if (type != GL_FLOAT || size < 2 || size > 4) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    g_texcoord_pointer = pointer;
+    g_texcoord_stride = stride;
+    g_texcoord_size = size;
+}
+
+void glEnableClientState(GLenum array)
+{
+    if (array == GL_VERTEX_ARRAY)
+        g_client_vertex_array = 1;
+    else if (array == GL_COLOR_ARRAY)
+        g_client_color_array = 1;
+    else if (array == GL_NORMAL_ARRAY)
+        g_client_normal_array = 1;
+    else if (array == GL_TEXTURE_COORD_ARRAY)
+        g_client_texcoord_array = 1;
+    else
+        set_error(GL_INVALID_ENUM);
+}
+
+void glDisableClientState(GLenum array)
+{
+    if (array == GL_VERTEX_ARRAY)
+        g_client_vertex_array = 0;
+    else if (array == GL_COLOR_ARRAY)
+        g_client_color_array = 0;
+    else if (array == GL_NORMAL_ARRAY)
+        g_client_normal_array = 0;
+    else if (array == GL_TEXTURE_COORD_ARRAY)
+        g_client_texcoord_array = 0;
+    else
+        set_error(GL_INVALID_ENUM);
+}
+
+void glArrayElement(GLint index)
+{
+    if (!g_client_vertex_array || !g_vertex_pointer) {
+        set_error(GL_INVALID_OPERATION);
+        return;
+    }
+    long vertex_stride = g_vertex_stride
+                             ? g_vertex_stride
+                             : (long)g_vertex_size * (long)sizeof(GLfloat);
+    const GLfloat *vertex =
+        (const GLfloat *)((const char *)g_vertex_pointer + index * vertex_stride);
+    if (g_client_normal_array && g_normal_pointer) {
+        long stride = g_normal_stride
+                          ? g_normal_stride
+                          : 3 * (long)sizeof(GLfloat);
+        const GLfloat *normal =
+            (const GLfloat *)((const char *)g_normal_pointer + index * stride);
+        glNormal3f(normal[0], normal[1], normal[2]);
+    }
+    if (g_client_color_array && g_color_pointer) {
+        long stride = g_color_stride
+                          ? g_color_stride
+                          : (long)g_color_size * (long)sizeof(GLfloat);
+        const GLfloat *color =
+            (const GLfloat *)((const char *)g_color_pointer + index * stride);
+        glColor4f(color[0], color[1], color[2],
+                  g_color_size >= 4 ? color[3] : 1.0f);
+    }
+    if (g_client_texcoord_array && g_texcoord_pointer) {
+        long stride = g_texcoord_stride
+                          ? g_texcoord_stride
+                          : (long)g_texcoord_size * (long)sizeof(GLfloat);
+        const GLfloat *coord =
+            (const GLfloat *)((const char *)g_texcoord_pointer + index * stride);
+        glTexCoord2f(coord[0], coord[1]);
+    }
+    glVertex3f(vertex[0], vertex[1],
+               g_vertex_size >= 3 ? vertex[2] : 0.0f);
+}
+
+void glDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    if (count < 0 || first < 0) {
+        set_error(GL_INVALID_VALUE);
+        return;
+    }
+    glBegin(mode);
+    for (GLsizei i = 0; i < count; i++)
+        glArrayElement(first + i);
+    glEnd();
+}
+
+void glDrawElements(GLenum mode, GLsizei count, GLenum type,
+                    const void *indices)
+{
+    if (count < 0 || (type != GL_UNSIGNED_INT && type != GL_UNSIGNED_SHORT)) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    glBegin(mode);
+    for (GLsizei i = 0; i < count; i++) {
+        GLint index = type == GL_UNSIGNED_INT
+                          ? (GLint)((const GLuint *)indices)[i]
+                          : (GLint)((const unsigned short *)indices)[i];
+        glArrayElement(index);
+    }
+    glEnd();
+}
+
+/* ------------------------------------------------------------------ *
+ * Display lists                                                       *
+ * ------------------------------------------------------------------ */
+
+static GLuint g_list_base;
+
+static void list_execute(const unsigned char *data, unsigned long length)
+{
+    int was_replaying = g_list_replaying;
+    g_list_replaying = 1;
+    unsigned long at = 0;
+    while (at + 8 <= length) {
+        unsigned int op;
+        unsigned int bytes;
+        memcpy(&op, data + at, 4);
+        memcpy(&bytes, data + at + 4, sizeof(bytes));
+        if (at + 8 + bytes > length)
+            break;
+        const unsigned char *payload = data + at + 8;
+        float values[4];
+        unsigned int value = 0;
+        if (bytes >= sizeof(values))
+            memcpy(values, payload, sizeof(values));
+        else if (bytes >= sizeof(value))
+            memcpy(values, payload, bytes);
+        if (bytes >= sizeof(value))
+            memcpy(&value, payload, sizeof(value));
+        switch (op) {
+        case LIST_BEGIN:
+            glBegin((GLenum)value);
+            break;
+        case LIST_END:
+            glEnd();
+            break;
+        case LIST_VERTEX:
+            glVertex4f(values[0], values[1], values[2], values[3]);
+            break;
+        case LIST_COLOR:
+            glColor4f(values[0], values[1], values[2], values[3]);
+            break;
+        case LIST_NORMAL:
+            glNormal3f(values[0], values[1], values[2]);
+            break;
+        case LIST_TEXCOORD:
+            glTexCoord2f(values[0], values[1]);
+            break;
+        case LIST_MATRIX_MODE:
+            glMatrixMode((GLenum)value);
+            break;
+        case LIST_LOAD_IDENTITY:
+            glLoadIdentity();
+            break;
+        case LIST_PUSH:
+            glPushMatrix();
+            break;
+        case LIST_POP:
+            glPopMatrix();
+            break;
+        case LIST_TRANSLATE:
+            glTranslatef(values[0], values[1], values[2]);
+            break;
+        case LIST_ROTATE:
+            glRotatef(values[0], values[1], values[2], values[3]);
+            break;
+        case LIST_SCALE:
+            glScalef(values[0], values[1], values[2]);
+            break;
+        case LIST_ENABLE:
+            glEnable((GLenum)value);
+            break;
+        case LIST_DISABLE:
+            glDisable((GLenum)value);
+            break;
+        case LIST_BIND_TEXTURE:
+            glBindTexture(GL_TEXTURE_2D, value);
+            break;
+        case LIST_CALL:
+            glCallList(value);
+            break;
+        default:
+            break;
+        }
+        at += 8 + bytes;
+    }
+    g_list_replaying = was_replaying;
+}
+
+/* Reserve a contiguous run of display-list names starting at 1. */
+GLuint glGenLists(GLsizei range)
+{
+    if (range <= 0)
+        return 0;
+    for (GLuint start = 0; (int)start + range <= GL_MAX_LISTS; start++) {
+        int free_run = 1;
+        for (GLsizei i = 0; i < range; i++)
+            if (g_lists[start + i].used)
+                free_run = 0;
+        if (!free_run)
+            continue;
+        for (GLsizei i = 0; i < range; i++) {
+            g_lists[start + i].used = 1;
+            g_lists[start + i].length = 0;
+        }
+        return start + 1;
+    }
+    return 0;
+}
+
+void glNewList(GLuint list, GLenum mode)
+{
+    if (list == 0 || list > GL_MAX_LISTS || g_list_compile) {
+        set_error(GL_INVALID_OPERATION);
+        return;
+    }
+    if (mode != GL_COMPILE && mode != GL_COMPILE_AND_EXECUTE) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    typeof(g_lists[0]) *entry = &g_lists[list - 1];
+    if (entry->data) {
+        free(entry->data);
+        entry->data = 0;
+        entry->capacity = 0;
+    }
+    entry->used = 1;
+    entry->length = 0;
+    g_list_target = (int)list - 1;
+    g_list_compile = mode == GL_COMPILE_AND_EXECUTE ? 2 : 1;
+}
+
+void glEndList(void)
+{
+    g_list_compile = 0;
+    g_list_target = -1;
+}
+
+void glDeleteLists(GLuint list, GLsizei range)
+{
+    if (list == 0 || range < 0 || list > GL_MAX_LISTS)
+        return;
+    for (GLsizei i = 0; i < range && (GLuint)(list + i) <= GL_MAX_LISTS; i++) {
+        typeof(g_lists[0]) *entry = &g_lists[list + i - 1];
+        if (entry->data)
+            free(entry->data);
+        entry->data = 0;
+        entry->length = 0;
+        entry->capacity = 0;
+        entry->used = 0;
+    }
+}
+
+void glCallList(GLuint list)
+{
+    if (g_list_compile && !g_list_replaying) {
+        list_put_u32(LIST_CALL, list);
+        if (g_list_compile == 1)
+            return;
+    }
+    if (list == 0 || list > GL_MAX_LISTS)
+        return;
+    typeof(g_lists[0]) *entry = &g_lists[list - 1];
+    if (!entry->used || !entry->data || !entry->length)
+        return;
+    list_execute(entry->data, entry->length);
+}
+
+void glListBase(GLuint base)
+{
+    g_list_base = base;
+}
+
+void glCallLists(GLsizei count, GLenum type, const void *lists)
+{
+    if (count < 0 || (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT &&
+                      type != GL_UNSIGNED_INT)) {
+        set_error(GL_INVALID_ENUM);
+        return;
+    }
+    for (GLsizei i = 0; i < count; i++) {
+        GLuint value;
+        if (type == GL_UNSIGNED_BYTE)
+            value = ((const GLubyte *)lists)[i];
+        else if (type == GL_UNSIGNED_SHORT)
+            value = ((const unsigned short *)lists)[i];
+        else
+            value = ((const GLuint *)lists)[i];
+        glCallList(g_list_base + value);
     }
 }

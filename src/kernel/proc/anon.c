@@ -273,6 +273,77 @@ long process_anon_mprotect(struct process *process, u64 address, u64 length,
     return 0;
 }
 
+/* mremap() over the anonymous window.  Shrinking unmaps the tail, growth
+ * extends in place when the region ends at the requested address and the next
+ * range is free, and MREMAP_MAYMOVE falls back to map+copy+unmap. */
+long process_anon_mremap(struct process *process, u64 old_address,
+                         u64 old_size, u64 new_size, u32 flags,
+                         u64 new_address)
+{
+    if (!process || !process->space || old_size == 0 || new_size == 0 ||
+        (old_address & (PAGE_SIZE - 1)))
+        return ANON_EINVAL;
+
+    u64 start = old_address;
+    u64 old_end = page_up(old_address + old_size);
+    u64 new_length = page_up(new_size);
+    if (new_length < new_size)
+        return ANON_EINVAL;
+
+    struct anon_region *region = NULL;
+    for (int i = 0; i < process->anon_count; i++) {
+        struct anon_region *candidate = &process->anon_regions[i];
+        if (candidate->start <= start && candidate->end >= old_end) {
+            region = candidate;
+            break;
+        }
+    }
+    if (!region)
+        return ANON_EINVAL;
+
+    u64 old_length = old_end - start;
+    if (new_length <= old_length) {
+        if (new_length < old_length)
+            process_anon_munmap(process, start + new_length,
+                                old_length - new_length);
+        return (long)start;
+    }
+
+    u32 prot = region->prot;
+    if (region->end == old_end && range_free(process, old_end,
+                                             start + new_length)) {
+        u64 mapped = old_end;
+        for (; mapped < start + new_length; mapped += PAGE_SIZE) {
+            if (!process_map_page(process, mapped, prot_flags(prot)))
+                break;
+        }
+        if (mapped < start + new_length) {
+            for (u64 undo = old_end; undo < mapped; undo += PAGE_SIZE)
+                process_unmap_page(process, undo);
+            return ANON_ENOMEM;
+        }
+        region->end = start + new_length;
+        return (long)start;
+    }
+
+    if (!(flags & 1u))   /* MREMAP_MAYMOVE */
+        return ANON_ENOMEM;
+    if (new_address)
+        return ANON_EINVAL;
+
+    /* Copying needs the calling address space to be the active one; a syscall
+     * always is, other callers get ENOMEM instead of a wrong mapping. */
+    if (process != process_current())
+        return ANON_ENOMEM;
+
+    long moved = process_anon_mmap(process, 0, new_length, prot, 0);
+    if (moved < 0)
+        return moved;
+    memcpy((void *)(usize)moved, (const void *)(usize)start, old_length);
+    process_anon_munmap(process, start, old_length);
+    return moved;
+}
+
 long process_anon_madvise(struct process *process, u64 address, u64 length,
                           int advice)
 {

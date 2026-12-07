@@ -201,13 +201,20 @@ def check() -> int:
 
 
 def bison_shim() -> Path:
-    """Provide the bison version glibc insists on.
+    """Provide the bison glibc's configure and intl parser need.
 
-    The release tarball ships its generated parsers, so bison is never really
-    invoked; configure only gates on the version string.  A real bison would
-    need root to install, so answer the version probe honestly and refuse any
-    actual regeneration.
+    Fedora's source tarball leaves intl/plural.c empty, so a real bison is
+    required for the build.  Prefer the copy built in
+    ``$HOME/bison-build/install`` (tools/build-bison.sh), then any bison on
+    PATH; only fall back to a version-only shim when neither exists.
     """
+    local = Path.home() / "bison-build" / "install" / "bin" / "bison"
+    if local.is_file():
+        return local.parent
+    found = shutil.which("bison")
+    if found:
+        return Path(found).parent
+
     directory = WORK / "bin"
     directory.mkdir(parents=True, exist_ok=True)
     shim = directory / "bison"
@@ -215,7 +222,7 @@ def bison_shim() -> Path:
         "#!/bin/sh\n"
         "case \"$1\" in\n"
         "--version) echo 'bison (GNU Bison) 3.8.2' ;;\n"
-        "*) echo 'bison shim: generated parsers are shipped, not rebuilt' >&2\n"
+        "*) echo 'bison shim: no real bison; generated parsers only' >&2\n"
         "   exit 1 ;;\n"
         "esac\n",
         encoding="utf-8")
@@ -280,6 +287,25 @@ def bootstrap_generated(environment: dict[str, str]) -> None:
          "build-shared=yes", *[str(t) for t in targets]], env=environment)
 
 
+def pic_compiler() -> Path:
+    """Return a CC wrapper that appends -fPIC after glibc's own flags.
+
+    Zhaoxu user images load at 1 TiB, so static libc objects must be
+    position-independent; glibc appends -fno-pie itself, and only a flag that
+    comes later wins.  Appending -fPIC to every compiler invocation is the
+    least invasive way to get a PIC libc.a.
+    """
+    directory = WORK / "bin"
+    directory.mkdir(parents=True, exist_ok=True)
+    wrapper = directory / "zhaoxu-gcc-pic"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'exec "{GCC}" "$@" -fPIC\n',
+        encoding="utf-8")
+    wrapper.chmod(0o755)
+    return wrapper
+
+
 def build() -> int:
     """Install the port, patch config.sub, configure and compile."""
     if not (SOURCE / "configure").is_file():
@@ -295,7 +321,7 @@ def build() -> int:
     generate_modules_header()
     shim_dir = bison_shim()
     environment = dict(os.environ)
-    environment["CC"] = str(GCC)
+    environment["CC"] = str(pic_compiler())
     environment["CFLAGS"] = "-O2 -g"
     # glibc has no --disable-static-pie switch; the configure cache variable
     # is the supported override.  Its startfiles only exist in the shared

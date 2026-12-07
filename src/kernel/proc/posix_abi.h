@@ -11,6 +11,9 @@ long sys_gettid(void);
 long sys_set_tid_address(struct process *process, u64 pointer);
 void sys_exit_group(struct process *process, int status)
     __attribute__((noreturn));
+/* SYS_EXIT: end this thread, or the process when it is the last one. */
+void sys_thread_exit(struct process *process, int status)
+    __attribute__((noreturn));
 long sys_set_robust_list(struct process *process, u64 head, u64 length);
 long sys_prlimit64(struct process *process, u64 pid, u64 resource,
                    u64 new_limit, u64 old_limit);

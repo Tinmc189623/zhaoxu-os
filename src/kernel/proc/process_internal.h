@@ -3,6 +3,7 @@
 
 #include <process.h>
 #include <types.h>
+#include <vfs.h>
 #include <zfd.h>
 #include <zsignal.h>
 
@@ -45,8 +46,12 @@ struct process {
     int exit_code;
     int thread_reaped;
     int block_cap;   /* trusted block I/O (syscalls 38..42) */
+    /* Live kernel threads sharing this address space (clone()); SYS_EXIT
+     * ends the process only when the last one leaves. */
+    int thread_count;
+    int exiting;     /* exit_group() in progress */
     int display_cap; /* trusted KMS scanout pages (/bin/display) */
-    int mmio_cap;    /* trusted device MMIO map (/bin/drivers/*.udrv) */
+    int mmio_cap;    /* trusted device MMIO map (/bin/drivers/<name>.udrv) */
     u64 stub_cursor; /* ZXE v1.1 lazy-stub window hand-out address */
     /* ZXE v1.1 modules of this process: startup modules plus dlopen() ones.
      * Kept for /proc/<pid>/zxemaps and for dlopen name lookup. */
@@ -93,6 +98,21 @@ struct process {
     /* POSIX stdio redirection: -1 means the default console/tty, otherwise
      * the zfd number that fd 0/1/2 resolves to after dup2. */
     int stdio[3];
+    /* Per-process open files (descriptors 3..VFS_FD_BASE+VFS_MAX_FILES-1).
+     * fork() copies the table, so parent and child keep independent offsets. */
+    struct vfs_file vfs_files[VFS_MAX_FILES];
+    /* Working directory, inherited across fork and exec (Linux ABI). */
+    char cwd[VFS_PATH_MAX];
+    /* PR_SET_NAME thread name (16 bytes, NUL-terminated). */
+    char name[16];
+    /* umask(): the VFS has no permission model, but the call keeps the
+     * process-visible value and returns the previous one. */
+    u32 umask_value;
+    /* sigaltstack(): handler stack and its SS_* state. */
+    u64 altstack_sp;
+    u64 altstack_size;
+    u32 altstack_flags;
+    u32 pad_alignment;
 };
 
 int user_range_ok(struct process *process, u64 pointer, u64 length);
@@ -104,6 +124,9 @@ struct process *process_lookup(u64 pid);
 void process_release_pages(struct process *process);
 u64 process_brk(struct process *process, u64 requested);
 void process_unmap_page(struct process *process, u64 virtual_address);
+long process_anon_mremap(struct process *process, u64 old_address,
+                         u64 old_size, u64 new_size, u32 flags,
+                         u64 new_address);
 long process_anon_mmap(struct process *process, u64 address, u64 length,
                        u32 prot, u32 flags);
 long process_anon_munmap(struct process *process, u64 address, u64 length);
@@ -117,6 +140,8 @@ int process_prepare_image(struct process *process, const u8 *image,
 
 u64 process_map_page(struct process *process, u64 virtual_address,
                      u64 page_flags);
+/* One-shot user-write tracer for TLS bring-up; the page faults once. */
+void process_watch_page(struct process *process, u64 address);
 int zxe_load_image(struct process *process, const u8 *image, u64 image_size,
                    const char *path, u64 *entry_out);
 int process_user_write(struct process *process, u64 virtual_address,

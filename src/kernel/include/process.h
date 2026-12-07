@@ -24,6 +24,9 @@ struct process_info {
 void process_init(void);
 u64 process_spawn(const char *path, int argc, char **argv);
 int process_wait(u64 pid, int *status);
+/* wait4(): reap a child of `parent_pid`, any child when pid is -1.  Returns
+ * the reaped pid, 0 when WNOHANG found nothing, -1 when there is no child. */
+long process_wait4(u64 parent_pid, i64 pid, int options, int *status);
 int process_run(const char *path, int argc, char **argv);
 int process_run_image(const u8 *image, u64 size, const char *name,
                       int argc, char **argv);

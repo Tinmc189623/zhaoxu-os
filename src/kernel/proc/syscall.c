@@ -7,6 +7,8 @@
  */
 #include "process_internal.h"
 #include "io_syscall.h"
+#include "linux_abi.h"
+#include "linux_abi2.h"
 #include "posix_abi.h"
 
 #include <boot.h>
@@ -149,8 +151,87 @@
 #define SYS_ZXE_STUB_SEAL   115
 #define SYS_ZXE_DLOPEN      116
 #define SYS_ZXE_DLCLOSE     117
+/* Linux ABI batch: path, stat/dirent, vector I/O, identity and misc calls.
+ * Numbers two-sided with user/userlib.h and the glibc port's bits/syscall.h. */
+#define SYS_OPENAT          118
+#define SYS_NEWFSTATAT      119
+#define SYS_FSTAT           120
+#define SYS_GETDENTS64      121
+#define SYS_READV           122
+#define SYS_WRITEV          123
+#define SYS_PPOLL           124
+#define SYS_SCHED_YIELD     125
+#define SYS_GETCWD          126
+#define SYS_CHDIR           127
+#define SYS_GETUID          128
+#define SYS_GETEUID         129
+#define SYS_GETGID          130
+#define SYS_GETEGID         131
+#define SYS_NANOSLEEP       132
+#define SYS_CLOCK_GETRES    133
+#define SYS_MREMAP          134
+#define SYS_PRCTL           135
+#define SYS_SIGALTSTACK     136
+#define SYS_UNLINKAT        137
+#define SYS_MKDIRAT         138
+#define SYS_RENAMEAT        139
+#define SYS_FACCESSAT       140
+#define SYS_DUP3            141
+#define SYS_PIPE2           142
+#define SYS_WAIT4           143
+#define SYS_GETPGID         144
+#define SYS_SETPGID         145
+#define SYS_SETSID          146
+#define SYS_CLONE           147
+/* Linux ABI second batch (kernel/proc/linux_abi2.c): statx, timestamps,
+ * positional I/O, affinity, rt signal waits, sysinfo and the rest. */
+#define SYS_STATX           148
+#define SYS_UTIMENSAT       149
+#define SYS_FCHMOD          150
+#define SYS_FCHMODAT        151
+#define SYS_READLINKAT      152
+#define SYS_SYMLINKAT       153
+#define SYS_SENDFILE        154
+#define SYS_GETTIMEOFDAY    155
+#define SYS_GETRUSAGE       156
+#define SYS_SCHED_GETAFFINITY 157
+#define SYS_SCHED_SETAFFINITY 158
+#define SYS_EPOLL_PWAIT     159
+#define SYS_RT_SIGPENDING   160
+#define SYS_RT_SIGSUSPEND   161
+#define SYS_RT_SIGTIMEDWAIT 162
+#define SYS_FALLOCATE       163
+#define SYS_OPENAT2         164
+#define SYS_FSTATFS         165
+#define SYS_STATFS          166
+#define SYS_UMASK           167
+#define SYS_FCHDIR          168
+#define SYS_FSYNC           169
+#define SYS_FDATASYNC       170
+#define SYS_MSYNC           171
+#define SYS_MLOCK           172
+#define SYS_MUNLOCK         173
+#define SYS_MINCORE         174
+#define SYS_PREAD64         175
+#define SYS_PWRITE64        176
+#define SYS_PREADV          177
+#define SYS_PWRITEV         178
+#define SYS_TIMES           179
+#define SYS_GETCPU          180
+#define SYS_SCHED_GETPARAM  181
+#define SYS_SCHED_GETSCHEDULER 182
+#define SYS_GETPRIORITY     183
+#define SYS_SETPRIORITY     184
+#define SYS_CLOCK_NANOSLEEP 185
+#define SYS_SYSINFO         186
+#define SYS_RT_TGSIGQUEUEINFO 187
+/* Linux 6-register mmap used by the glibc port (native mmap is 54). */
+#define SYS_LINUX_MMAP      202
 
 #define ARCH_SET_FS 0x1002
+
+static u64 g_tcb_phys;
+static u64 g_tcb_va;
 #define ARCH_GET_FS 0x1003
 
 #define BLK_SECTOR_BYTES 512u
@@ -195,6 +276,14 @@ static long syscall_write(struct process *process, u64 descriptor, u64 buffer,
     if (descriptor < 3 && process->stdio[descriptor] >= 0)
         return sys_ipc_write(process, (u64)process->stdio[descriptor], buffer,
                              length);
+    /* A VFS descriptor opened for writing goes through vfs_write(). */
+    if (descriptor >= VFS_FD_BASE) {
+        if (length > VFS_WRITE_MAX ||
+            user_range_ok(process, buffer, length) != 1)
+            return -1;
+        return vfs_write(process, (int)descriptor,
+                         (const void *)(uintptr_t)buffer, length);
+    }
     if (descriptor != 1 && descriptor != 2)
         return -1;
     if (length > 65536)
@@ -210,7 +299,14 @@ static long syscall_open(struct process *process, u64 path_pointer)
     char path[256];
     if (copy_path_from_user(process, path, sizeof(path), path_pointer) != 0)
         return -1;
-    return vfs_open(path);
+    if (path[0] == '/')
+        return vfs_open(process, path);
+    /* Relative opens follow the process working directory like openat(). */
+    char resolved[VFS_PATH_MAX];
+    if (sys_resolve_user_path(process, -100, path_pointer, resolved,
+                              sizeof(resolved)) != 0)
+        return -1;
+    return vfs_open(process, resolved);
 }
 
 static long syscall_read(struct process *process, u64 descriptor, u64 buffer,
@@ -227,7 +323,8 @@ static long syscall_read(struct process *process, u64 descriptor, u64 buffer,
         return -1;
     if (descriptor == 0)
         return tty_read(process, (void *)(uintptr_t)buffer, length, 0);
-    return vfs_read((int)descriptor, (void *)(uintptr_t)buffer, length);
+    return vfs_read(process, (int)descriptor, (void *)(uintptr_t)buffer,
+                    length);
 }
 
 /* POSIX close: fd 0..2 release a dup2 redirect and fall back to the console;
@@ -243,7 +340,7 @@ static long syscall_close(struct process *process, u64 descriptor)
     }
     if (descriptor >= ZFD_BASE)
         return sys_ipc_close(process, descriptor);
-    return vfs_close((int)descriptor);
+    return vfs_close(process, (int)descriptor);
 }
 
 /* dup2 onto 0/1/2 duplicates the source into a private zfd number so both
@@ -410,7 +507,8 @@ static long syscall_exec(struct process *process, struct interrupt_frame *frame,
 /* pipe(): one ring object shared by a read end and a write end.  Both
  * descriptors live in the zfd table, so read/write/poll/close reuse the
  * existing descriptor paths. */
-static long syscall_pipe(struct process *process, u64 fds_pointer)
+static long syscall_pipe(struct process *process, u64 fds_pointer,
+                         u32 flags)
 {
     if (user_range_ok(process, fds_pointer, 2 * sizeof(int)) != 1)
         return -1;
@@ -419,7 +517,8 @@ static long syscall_pipe(struct process *process, u64 fds_pointer)
     if (!pipe)
         return -1;
 
-    int read_fd = zfd_alloc_end(process, ZFD_TYPE_PIPE, pipe, 0,
+    u32 zfd_flags = (flags & 0x800u) ? ZFD_O_NONBLOCK : 0; /* O_NONBLOCK */
+    int read_fd = zfd_alloc_end(process, ZFD_TYPE_PIPE, pipe, zfd_flags,
                                 PIPE_READ_END);
     if (read_fd < 0) {
         pipe_release(pipe);
@@ -427,7 +526,7 @@ static long syscall_pipe(struct process *process, u64 fds_pointer)
     }
 
     pipe_ref(pipe);
-    int write_fd = zfd_alloc_end(process, ZFD_TYPE_PIPE, pipe, 0,
+    int write_fd = zfd_alloc_end(process, ZFD_TYPE_PIPE, pipe, zfd_flags,
                                  PIPE_WRITE_END);
     if (write_fd < 0) {
         pipe_release(pipe);
@@ -442,6 +541,30 @@ static long syscall_pipe(struct process *process, u64 fds_pointer)
         return -1;
     }
     return 0;
+}
+
+/* File-descriptor primitives shared with linux_abi.c so readv/writev/pipe2/
+ * dup3 reuse the exact same paths as read/write/pipe/dup2. */
+long sys_fd_read(struct process *process, u64 descriptor, u64 buffer,
+                 u64 length)
+{
+    return syscall_read(process, descriptor, buffer, length);
+}
+
+long sys_fd_write(struct process *process, u64 descriptor, u64 buffer,
+                  u64 length)
+{
+    return syscall_write(process, descriptor, buffer, length);
+}
+
+long sys_fd_pipe(struct process *process, u64 fds_pointer, u32 flags)
+{
+    return syscall_pipe(process, fds_pointer, flags);
+}
+
+long sys_fd_dup2(struct process *process, int oldfd, int newfd)
+{
+    return syscall_dup2(process, oldfd, newfd);
 }
 
 static long syscall_wait(struct process *process, u64 pid, u64 status_pointer)
@@ -903,11 +1026,21 @@ static long syscall_arch_prctl(struct process *process, u64 code, u64 address)
     if (!thread)
         return -1;
     if (code == ARCH_SET_FS) {
+        u64 early = 0;
+        u64 phys = process ? vmm_space_get_physical(process->space, address) : 0;
+        if (phys)
+            early = *(const u64 *)(uintptr_t)phys;
+        kprintf("[prctl] ARCH_SET_FS 0x%llx phys 0x%llx [0]=0x%llx\n",
+                address, phys, early);
+        g_tcb_phys = phys;
+        g_tcb_va = address;
         if (!address || address >= USER_ADDRESS_LIMIT)
             return -22;
         thread_set_fs_base(thread, address);
-        if (process)
+        if (process) {
             process->fs_base = address;
+            process_watch_page(process, address);
+        }
         return 0;
     }
     if (code == ARCH_GET_FS) {
@@ -1296,9 +1429,16 @@ void syscall_dispatch(struct interrupt_frame *frame)
 
     long result = -1;
     u64 number = frame->rax;
+    if (g_tcb_phys) {
+        u64 now = *(const u64 *)(uintptr_t)g_tcb_phys;
+        if (now != g_tcb_va)
+            kprintf("[tcb ] changed before syscall %llu: 0x%llx\n", number,
+                    now);
+        g_tcb_phys = 0;
+    }
     switch (number) {
     case SYS_EXIT:
-        process_exit_current((int)frame->rdi);
+        sys_thread_exit(process, (int)frame->rdi);
         return;
     case SYS_WRITE:
         result = syscall_write(process, frame->rdi, frame->rsi, frame->rdx);
@@ -1335,7 +1475,7 @@ void syscall_dispatch(struct interrupt_frame *frame)
                               frame->rdx);
         break;
     case SYS_PIPE:
-        result = syscall_pipe(process, frame->rdi);
+        result = syscall_pipe(process, frame->rdi, 0);
         break;
     case SYS_DUP2:
         result = syscall_dup2(process, (int)frame->rdi, (int)frame->rsi);
@@ -1491,7 +1631,7 @@ void syscall_dispatch(struct interrupt_frame *frame)
         break;
     case SYS_LSEEK:
         if (frame->rdi < ZFD_BASE)
-            result = vfs_seek((int)frame->rdi, (long)frame->rsi,
+            result = vfs_seek(process, (int)frame->rdi, (long)frame->rsi,
                               (int)frame->rdx);
         else
             result = sys_ipc_lseek(process, frame->rdi, frame->rsi,
@@ -1646,6 +1786,238 @@ void syscall_dispatch(struct interrupt_frame *frame)
         break;
     case SYS_ZXE_DLCLOSE:
         result = syscall_zxe_dlclose(process, frame->rdi);
+        break;
+    case SYS_OPENAT:
+        result = sys_openat(process, frame->rdi, frame->rsi, frame->rdx,
+                            frame->r10);
+        break;
+    case SYS_NEWFSTATAT:
+        result = sys_newfstatat(process, frame->rdi, frame->rsi, frame->rdx,
+                                frame->r10);
+        break;
+    case SYS_FSTAT:
+        result = sys_fstat(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_GETDENTS64:
+        result = sys_getdents64(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_READV:
+        result = sys_readv(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_WRITEV:
+        result = sys_writev(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_PPOLL:
+        result = sys_ppoll(process, frame->rdi, frame->rsi, frame->rdx,
+                           frame->r10, frame->r8);
+        break;
+    case SYS_SCHED_YIELD:
+        thread_yield();
+        result = 0;
+        break;
+    case SYS_GETCWD:
+        result = sys_getcwd(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_CHDIR:
+        result = sys_chdir(process, frame->rdi);
+        break;
+    case SYS_GETUID:
+    case SYS_GETEUID:
+    case SYS_GETGID:
+    case SYS_GETEGID:
+        result = 0;
+        break;
+    case SYS_NANOSLEEP:
+        result = sys_nanosleep(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_CLOCK_GETRES:
+        result = sys_clock_getres(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_MREMAP:
+        result = sys_mremap(process, frame->rdi, frame->rsi, frame->rdx,
+                            frame->r10, frame->r8);
+        break;
+    case SYS_PRCTL:
+        result = sys_prctl(process, frame->rdi, frame->rsi, frame->rdx,
+                           frame->r10, frame->r8);
+        break;
+    case SYS_SIGALTSTACK:
+        result = sys_sigaltstack(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_UNLINKAT:
+        result = sys_unlinkat(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_MKDIRAT:
+        result = sys_mkdirat(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_RENAMEAT:
+        result = sys_renameat(process, frame->rdi, frame->rsi, frame->rdx,
+                              frame->r10);
+        break;
+    case SYS_FACCESSAT:
+        result = sys_faccessat(process, frame->rdi, frame->rsi, frame->rdx,
+                               frame->r10);
+        break;
+    case SYS_DUP3:
+        result = sys_dup3(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_PIPE2:
+        result = sys_pipe2(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_WAIT4:
+        result = sys_wait4(process, frame->rdi, frame->rsi, frame->rdx,
+                           frame->r10);
+        break;
+    case SYS_GETPGID:
+        result = (long)process->pid;
+        break;
+    case SYS_SETPGID:
+        result = 0;
+        break;
+    case SYS_SETSID:
+        result = (long)process->pid;
+        break;
+    case SYS_CLONE:
+        result = sys_clone(process, frame, frame->rdi, frame->rsi, frame->rdx,
+                           frame->r10, frame->r8);
+        break;
+    case SYS_STATX:
+        result = sys_statx(process, frame->rdi, frame->rsi, frame->rdx,
+                           frame->r10, frame->r8);
+        break;
+    case SYS_UTIMENSAT:
+        result = sys_utimensat(process, frame->rdi, frame->rsi, frame->rdx,
+                               frame->r10);
+        break;
+    case SYS_FCHMOD:
+        result = sys_fchmod(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_FCHMODAT:
+        result = sys_fchmodat(process, frame->rdi, frame->rsi, frame->rdx,
+                              frame->r10);
+        break;
+    case SYS_READLINKAT:
+        result = sys_readlinkat(process, frame->rdi, frame->rsi, frame->rdx,
+                                frame->r10);
+        break;
+    case SYS_SYMLINKAT:
+        result = sys_symlinkat(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_SENDFILE:
+        result = sys_sendfile(process, frame->rdi, frame->rsi, frame->rdx,
+                              frame->r10);
+        break;
+    case SYS_GETTIMEOFDAY:
+        result = sys_gettimeofday(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_GETRUSAGE:
+        result = sys_getrusage(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_SCHED_GETAFFINITY:
+        result = sys_sched_getaffinity(process, frame->rdi, frame->rsi,
+                                       frame->rdx);
+        break;
+    case SYS_SCHED_SETAFFINITY:
+        result = sys_sched_setaffinity(process, frame->rdi, frame->rsi,
+                                       frame->rdx);
+        break;
+    case SYS_EPOLL_PWAIT:
+        result = sys_epoll_pwait(process, frame->rdi, frame->rsi, frame->rdx,
+                                 frame->r10, frame->r8, frame->r9);
+        break;
+    case SYS_RT_SIGPENDING:
+        result = sys_rt_sigpending(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_RT_SIGSUSPEND:
+        result = sys_rt_sigsuspend(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_RT_SIGTIMEDWAIT:
+        result = sys_rt_sigtimedwait(process, frame->rdi, frame->rsi,
+                                     frame->rdx, frame->r10);
+        break;
+    case SYS_FALLOCATE:
+        result = sys_fallocate(process, frame->rdi, frame->rsi, frame->rdx,
+                               frame->r10);
+        break;
+    case SYS_OPENAT2:
+        result = sys_openat2(process, frame->rdi, frame->rsi, frame->rdx,
+                             frame->r10);
+        break;
+    case SYS_FSTATFS:
+        result = sys_fstatfs(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_STATFS:
+        result = sys_statfs(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_UMASK:
+        result = sys_umask(process, frame->rdi);
+        break;
+    case SYS_FCHDIR:
+        result = sys_fchdir(process, frame->rdi);
+        break;
+    case SYS_FSYNC:
+    case SYS_FDATASYNC:
+        result = sys_fsync(process, frame->rdi);
+        break;
+    case SYS_MSYNC:
+        result = sys_msync(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_MLOCK:
+    case SYS_MUNLOCK:
+        result = sys_mlock(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_MINCORE:
+        result = sys_mincore(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_PREAD64:
+        result = sys_pread64(process, frame->rdi, frame->rsi, frame->rdx,
+                             frame->r10);
+        break;
+    case SYS_PWRITE64:
+        result = sys_pwrite64(process, frame->rdi, frame->rsi, frame->rdx,
+                              frame->r10);
+        break;
+    case SYS_PREADV:
+        result = sys_preadv(process, frame->rdi, frame->rsi, frame->rdx,
+                            frame->r10);
+        break;
+    case SYS_PWRITEV:
+        result = sys_pwritev(process, frame->rdi, frame->rsi, frame->rdx,
+                             frame->r10);
+        break;
+    case SYS_TIMES:
+        result = sys_times(process, frame->rdi);
+        break;
+    case SYS_GETCPU:
+        result = sys_getcpu(process, frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_SCHED_GETPARAM:
+        result = sys_sched_getparam(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_SCHED_GETSCHEDULER:
+        result = sys_sched_getscheduler(process, frame->rdi);
+        break;
+    case SYS_GETPRIORITY:
+        result = sys_getpriority(process, frame->rdi, frame->rsi);
+        break;
+    case SYS_SETPRIORITY:
+        result = sys_setpriority(process, frame->rdi, frame->rsi,
+                                 frame->rdx);
+        break;
+    case SYS_CLOCK_NANOSLEEP:
+        result = sys_clock_nanosleep(process, frame->rdi, frame->rsi,
+                                     frame->rdx, frame->r10);
+        break;
+    case SYS_SYSINFO:
+        result = sys_sysinfo(process, frame->rdi);
+        break;
+    case SYS_RT_TGSIGQUEUEINFO:
+        result = sys_rt_tgsigqueueinfo(process, frame->rdi, frame->rsi,
+                                       frame->rdx, frame->r10);
+        break;
+    case SYS_LINUX_MMAP:
+        result = sys_linux_mmap(process, frame->rdi, frame->rsi, frame->rdx,
+                                frame->r10, frame->r8, frame->r9);
         break;
     case SYS_RT_SIGACTION:
         result = sys_rt_sigaction(process, frame->rdi, frame->rsi, frame->rdx,
