@@ -8,6 +8,7 @@
 #define _ZHAOXU_LOCAL_LIM_H 1
 
 #define NGROUPS_MAX       65536
+#define OPEN_MAX          1024
 #define ARG_MAX           131072
 #define LINK_MAX          127
 #define MAX_CANON         255

@@ -75,6 +75,10 @@ struct process *process_alloc(void)
             g_processes[i].state = PROC_RUNNING;
             for (int fd = 0; fd < 3; fd++)
                 g_processes[i].stdio[fd] = -1;
+            g_processes[i].cwd[0] = '/';
+            g_processes[i].cwd[1] = 0;
+            g_processes[i].altstack_flags = 2; /* SS_DISABLE */
+            g_processes[i].thread_count = 1;   /* its first kernel thread */
             return &g_processes[i];
         }
     }
@@ -88,6 +92,9 @@ int process_user_write(struct process *process, u64 virtual_address,
 {
     const u8 *cursor = (const u8 *)source;
 
+    if (virtual_address >= 0x10000090000ULL &&
+        virtual_address < 0x100000A0000ULL)
+        kprintf("[uwr] va 0x%llx len %llu\n", virtual_address, length);
     while (length) {
         u64 page = virtual_address & ~0xFFFULL;
         u64 offset = virtual_address & 0xFFF;
@@ -218,13 +225,49 @@ u64 process_brk(struct process *process, u64 requested)
     return requested;
 }
 
+/* Arm a 4-byte write watchpoint on the TCB self pointer with DR0.  A user
+ * store there raises #DB, which reports the offending RIP once. */
+void process_watch_page(struct process *process, u64 address)
+{
+    (void)process;
+    u64 value = address + 4;
+    __asm__ volatile("mov %0, %%dr0" : : "r"(value));
+    __asm__ volatile("xor %%eax, %%eax\n\tmov %%rax, %%dr6" : : : "rax");
+    __asm__ volatile("mov %0, %%dr7" : : "r"(0x000D0001ULL));
+    kprintf("[watch] watchpoint on 0x%llx\n", value);
+}
+
 void process_release_pages(struct process *process)
 {
     if (!process)
         return;
+    kprintf("[rel ] entry pid %llu count %d mappings %p space %p\n",
+            process->pid, process->mapping_count,
+            (void *)process->mappings, (void *)process->space);
 
+    /* A corrupted count or a lost array must not walk unmapped heap. */
+    if (process->mapping_count < 0 || process->mapping_count > USER_MAX_PAGES ||
+        (!process->mappings && process->mapping_count)) {
+        kprintf("[proc] pid %llu: bad mapping table count=%d mappings=%p\n",
+                process->pid, process->mapping_count,
+                (void *)process->mappings);
+        process->mapping_count = 0;
+    }
+    if (process->mapping_count)
+        kprintf("[proc] pid %llu: releasing %d mappings at %p\n",
+                process->pid, process->mapping_count,
+                (void *)process->mappings);
     if (process->space) {
         for (int i = 0; i < process->mapping_count; i++) {
+            u64 entry_va = (u64)(uintptr_t)&process->mappings[i];
+            if (!vmm_space_get_physical(process->space, entry_va)) {
+                kprintf("[proc] pid %llu: mapping page %p absent "
+                        "(kernel has %p)\n",
+                        process->pid, (void *)entry_va,
+                        (void *)vmm_space_get_physical(vmm_kernel_space(),
+                                                       entry_va));
+                break;
+            }
             u64 physical =
                 vmm_space_unmap_page(process->space,
                                      process->mappings[i].virtual_address);
@@ -414,6 +457,43 @@ int process_wait(u64 pid, int *status)
     return 0;
 }
 
+/* wait4(): pid > 0 selects one child, pid == -1 any child of the caller.
+ * WNOHANG reports 0 until the child turns into a reaped zombie. */
+long process_wait4(u64 parent_pid, i64 pid, int options, int *status)
+{
+    for (;;) {
+        int candidates = 0;
+        for (int i = 0; i < MAX_PROCESSES; i++) {
+            struct process *child = &g_processes[i];
+            if (!child->used || child->pid == parent_pid)
+                continue;
+            if (pid > 0) {
+                if (child->pid != (u64)pid || child->parent_pid != parent_pid)
+                    continue;
+            } else if (child->parent_pid != parent_pid) {
+                continue;
+            }
+            candidates++;
+            if (child->state != PROC_ZOMBIE || !child->thread_reaped)
+                continue;
+
+            u64 reaped = child->pid;
+            int code = child->exit_code;
+            child->used = 0;
+            child->state = PROC_UNUSED;
+            child->pid = 0;
+            if (status)
+                *status = code;
+            return (long)reaped;
+        }
+        if (!candidates)
+            return -1;
+        if (options & 1)   /* WNOHANG */
+            return 0;
+        thread_sleep_ms(5);
+    }
+}
+
 int process_run(const char *path, int argc, char **argv)
 {
     u64 pid = process_spawn(path, argc, argv);
@@ -443,14 +523,23 @@ void process_thread_reaped(struct thread *thread)
 {
     struct process *process = thread ? thread->proc : NULL;
 
-    if (thread && thread->space) {
+    /* A thread that leaves while the process still runs (clone()) must not
+     * tear down the address space its siblings are using.  The space belongs
+     * to the process, so only the first reap after it turned into a zombie
+     * destroys it, and the comparison guards against a second thread of the
+     * same process doing it twice. */
+    if (process) {
+        if (process->state == PROC_ZOMBIE && thread->space &&
+            thread->space == process->space) {
+            vmm_space_destroy(thread->space);
+            thread->space = NULL;
+            process->space = NULL;
+            process->thread_reaped = 1;
+        }
+        thread->proc = NULL;
+    } else if (thread && thread->space) {
         vmm_space_destroy(thread->space);
         thread->space = NULL;
-    }
-    if (process) {
-        process->space = NULL;
-        process->thread_reaped = 1;
-        thread->proc = NULL;
     }
 }
 
@@ -474,6 +563,7 @@ void process_exit_current(int status)
     ipc_process_exit(process->pid);
     shm_process_exit(process->pid);
     zfd_process_exit(process);
+    vfs_close_all(process);
     process_release_pages(process);
     /* Tell a waiting shell that this child changed state. */
     if (process->parent_pid) {
@@ -541,6 +631,32 @@ void process_handle_exception(struct interrupt_frame *frame)
 {
     /* A registered handler for SIGSEGV/SIGILL/SIGFPE takes over here; only an
      * unhandled fault reaches the reporter below. */
+    if (frame->vector == 1) {
+        u64 dr6 = 0;
+        __asm__ volatile("mov %%dr6, %0" : "=r"(dr6));
+        kprintf("[watch] trap rip 0x%llx dr6 0x%llx rax 0x%llx rbx 0x%llx\n",
+                frame->rip, dr6, frame->rax, frame->rbx);
+        __asm__ volatile("xor %%eax, %%eax\n\tmov %%rax, %%dr7" : : : "rax");
+        __asm__ volatile("xor %%eax, %%eax\n\tmov %%rax, %%dr6" : : : "rax");
+        return;
+    }
+    if (frame->vector == 14 || frame->vector == 13 || frame->vector == 6) {
+        u64 fault_cr2 = 0;
+        if (frame->vector == 14)
+            __asm__ volatile("mov %%cr2, %0" : "=r"(fault_cr2));
+        kprintf("[uexc] vector %llu rip 0x%llx cr2 0x%llx error 0x%llx\n",
+                frame->vector, frame->rip, fault_cr2, frame->error);
+        struct thread *ft = sched_current();
+        struct process *fp = current_process();
+        if (ft && fp) {
+            u64 fsbase = thread_get_fs_base(ft);
+            u64 fsphys = vmm_space_get_physical(fp->space, fsbase);
+            u64 selfval = fsphys ? *(u64 *)(uintptr_t)fsphys : 0;
+            u64 phys2 = fsphys ? *(u64 *)(uintptr_t)(fsphys + 8) : 0;
+            kprintf("[uexc] fs 0x%llx phys 0x%llx self 0x%llx dtv 0x%llx\n",
+                    fsbase, fsphys, selfval, phys2);
+        }
+    }
     if (signal_deliver_fault(current_process(), frame))
         return;
 

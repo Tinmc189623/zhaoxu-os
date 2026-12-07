@@ -109,6 +109,56 @@ typedef unsigned char GLubyte;
 #define GL_GEQUAL 0x0206
 #define GL_SCISSOR_TEST 0x0C11
 
+/* Polygon fill modes, masks, fog and client arrays. */
+#define GL_LINE 0x1B01
+#define GL_FILL 0x1B02
+#define GL_POINT 0x1B00
+#define GL_POLYGON_MODE 0x0B40
+#define GL_POLYGON_OFFSET_FILL 0x8037
+#define GL_POLYGON_OFFSET_LINE 0x2A02
+#define GL_POLYGON_OFFSET_POINT 0x2A01
+#define GL_POLYGON_OFFSET_FACTOR 0x8038
+#define GL_POLYGON_OFFSET_UNITS 0x2A00
+#define GL_DEPTH_WRITEMASK 0x0B72
+#define GL_COLOR_WRITEMASK 0x0C23
+#define GL_DEPTH_CLEAR_VALUE 0x0B73
+#define GL_DEPTH_RANGE 0x0B70
+#define GL_LINE_WIDTH 0x0B21
+#define GL_POINT_SIZE 0x0B11
+#define GL_FOG 0x0B60
+#define GL_FOG_MODE 0x0B65
+#define GL_FOG_COLOR 0x0B66
+#define GL_FOG_DENSITY 0x0B62
+#define GL_FOG_START 0x0B63
+#define GL_FOG_END 0x0B64
+#define GL_EXP 0x0800
+#define GL_EXP2 0x0801
+#define GL_UNPACK_ALIGNMENT 0x0CF5
+#define GL_PACK_ALIGNMENT 0x0D05
+#define GL_VENDOR 0x1F00
+#define GL_RENDERER 0x1F01
+#define GL_VERSION 0x1F02
+#define GL_EXTENSIONS 0x1F03
+#define GL_MAX_TEXTURE_SIZE 0x0D33
+#define GL_MAX_LIGHTS 0x0D31
+#define GL_MAX_MODELVIEW_STACK_DEPTH 0x0D36
+#define GL_MAX_PROJECTION_STACK_DEPTH 0x0D38
+#define GL_MATRIX_MODE 0x0BA0
+#define GL_DEPTH_FUNC 0x0B74
+#define GL_CULL_FACE_MODE 0x0B45
+#define GL_FRONT_FACE 0x0B46
+#define GL_SHADE_MODEL 0x0B54
+#define GL_VIEWPORT 0x0BA2
+#define GL_SCISSOR_BOX 0x0C10
+#define GL_CURRENT_COLOR 0x0B00
+#define GL_VERTEX_ARRAY 0x8074
+#define GL_COLOR_ARRAY 0x8076
+#define GL_NORMAL_ARRAY 0x8075
+#define GL_TEXTURE_COORD_ARRAY 0x8078
+#define GL_UNSIGNED_SHORT 0x1403
+#define GL_UNSIGNED_INT 0x1405
+#define GL_COLOR_CLEAR_VALUE 0x0C22
+
 /* Bind a 0xAARRGGBB framebuffer.  Width and height are in pixels; the depth
  * buffer is allocated by the library. */
 void zosgl_attach(unsigned int *pixels, int width, int height);
@@ -176,5 +226,75 @@ void glFlush(void);
 GLenum glGetError(void);
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
                   GLenum format, GLenum type, void *pixels);
+
+/* Queries. */
+const GLubyte *glGetString(GLenum name);
+void glGetIntegerv(GLenum pname, GLint *params);
+void glGetFloatv(GLenum pname, GLfloat *params);
+void glGetBooleanv(GLenum pname, GLboolean *params);
+GLboolean glIsEnabled(GLenum capability);
+GLboolean glIsTexture(GLuint texture);
+void glGetTexParameteriv(GLenum target, GLenum pname, GLint *params);
+
+/* Raster state. */
+void glDepthMask(GLboolean flag);
+void glColorMask(GLboolean red, GLboolean green, GLboolean blue,
+                 GLboolean alpha);
+void glClearDepth(GLclampf depth);
+void glDepthRange(GLclampf near_value, GLclampf far_value);
+void glPolygonMode(GLenum face, GLenum mode);
+void glPolygonOffset(GLfloat factor, GLfloat units);
+void glLineWidth(GLfloat width);
+void glPointSize(GLfloat size);
+void glPixelStorei(GLenum pname, GLint value);
+
+/* Fog (per-vertex, linear/exp/exp2). */
+void glFogi(GLenum pname, GLint value);
+void glFogf(GLenum pname, GLfloat value);
+void glFogfv(GLenum pname, const GLfloat *params);
+
+/* Vector and byte entry points. */
+void glColor4fv(const GLfloat *color);
+void glColor3fv(const GLfloat *color);
+void glColor3ub(GLubyte red, GLubyte green, GLubyte blue);
+void glColor4ub(GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha);
+void glColor3ubv(const GLubyte *color);
+void glColor4ubv(const GLubyte *color);
+void glVertex2fv(const GLfloat *vertex);
+void glVertex3fv(const GLfloat *vertex);
+void glVertex4fv(const GLfloat *vertex);
+void glNormal3fv(const GLfloat *normal);
+void glTexCoord2fv(const GLfloat *coord);
+void glTexParameterf(GLenum target, GLenum name, GLfloat value);
+void glMaterialf(GLenum face, GLenum name, GLfloat value);
+void glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
+                     GLint yoffset, GLsizei width, GLsizei height,
+                     GLenum format, GLenum type, const void *pixels);
+
+/* Client-side vertex arrays (GL_FLOAT storage). */
+void glVertexPointer(GLint size, GLenum type, GLsizei stride,
+                     const void *pointer);
+void glColorPointer(GLint size, GLenum type, GLsizei stride,
+                    const void *pointer);
+void glNormalPointer(GLenum type, GLsizei stride, const void *pointer);
+void glTexCoordPointer(GLint size, GLenum type, GLsizei stride,
+                       const void *pointer);
+void glEnableClientState(GLenum array);
+void glDisableClientState(GLenum array);
+void glArrayElement(GLint index);
+void glDrawArrays(GLenum mode, GLint first, GLsizei count);
+void glDrawElements(GLenum mode, GLsizei count, GLenum type,
+                    const void *indices);
+
+/* Display lists record the immediate-mode/matrix/state calls above. */
+#define GL_COMPILE 0x1300
+#define GL_COMPILE_AND_EXECUTE 0x1301
+GLuint glGenLists(GLsizei range);
+void glNewList(GLuint list, GLenum mode);
+void glEndList(void);
+void glDeleteLists(GLuint list, GLsizei range);
+void glCallList(GLuint list);
+void glListBase(GLuint base);
+void glCallLists(GLsizei count, GLenum type, const void *lists);
 
 #endif

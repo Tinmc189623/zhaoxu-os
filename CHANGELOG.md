@@ -2,6 +2,44 @@
 
 Full version history of Zhaoxu OS. See [README.md](README.md) for what the current release does; `version.cfg` is the single source of version numbers.
 
+## 0.8.2 「Cedar」
+
+### ZXE v1.1
+- `tools/zxe-pack.py --v11` emits the `soname`、`rpath`、`interp` and per-symbol `import_versions`/`export_versions` tables; `tools/zxe-check.py` validates v1 and v1.1 images (including the fixture-built shared library) and no longer rejects version 2.
+- `kernel/proc/zxe_loader.c` enforces soname identity, bounded rpath/interp strings and strictly increasing version rows; lazy binding is deferred to `user/ld-zxe/`, the Ring3 dynamic linker.
+- `user/zxe11_dl.c` imports `zxe_dlopen`/`zxe_dlsym`/`zxe_dlclose` from `libzxe.zxe` and resolves `ztest_value()` from `libztest.zxe` (42).
+
+### Linux ABI (148-187) and `int 0x80`
+- 新增 `kernel/proc/linux_abi2.c`：`statx`、`utimensat`、`fchmod(at)`、`readlinkat`/`symlinkat`、`sendfile`、`gettimeofday`、`getrusage`、`sched_get/setaffinity`、`epoll_pwait`、`rt_sigpending/sigsuspend/sigtimedwait`、`fallocate`、`openat2`、`fstatfs`/`statfs`、`umask`、`fchdir`、`fsync`/`fdatasync`、`msync`/`mlock`/`munlock`/`mincore`、`pread64`/`pwrite64`/`preadv`/`pwritev`、`times`、`getcpu`、`sched_getparam`/`getscheduler`、`get/setpriority`、`clock_nanosleep`、`sysinfo`、`rt_tgsigqueueinfo`。
+- `vfs_pread`/`vfs_pwrite` 增加位置 I/O；memfd 在越过 EOF 的位置写入时自动扩容。`epoll_pwait` 在失败路径恢复信号掩码。
+- 内核表、`user/userlib.h` 与 `third_party/glibc-port` 的 `bits/syscall.h` 三处同步到 187；新增 `user/linux_abi2_test.c`（`LINUX_ABI2_TEST`），在 `ABI_BOOT_TEST=1` 的 QEMU 启动中 `exit 0`。
+
+### OpenGL 1.1、GBM 与 Wayland
+- `user/lib/opengl` 扩展为：显示列表（bytecode 录制/回放、`glCallList(s)`、`glGenLists`）、客户端顶点数组、`glDrawArrays`/`glDrawElements`、线性/EXP/EXP2 雾、`glPolygonMode`、`glPolygonOffset`、点/线宽、深度/颜色掩码、深度范围、`glTexSubImage2D`、全部 `glGet*`/`glIs*` 查询及向量/字节入口。`GL_BOOT_TEST=1` 新增 fog、vertexarray、queries、polygon mode、texsub、display list 回归。
+- 新增 `user/lib/gbm`（memfd 缓冲、map/unmap、导出 fd、三缓冲 surface）与 `user/gbm_test.c`，`GBM_BOOT_TEST=1` 覆盖创建、映射、写入、回读与 front buffer。
+- `apps/wayland/main.c` 增加 `wl_shm.format`、pool `resize`/`destroy`、buffer release、frame callback、`xdg_wm_base.pong`、`ack_configure` 校验、region、title/app-id 与键盘 modifier 事件；池只映射一次，避免每次 commit 泄漏。
+- `user/lib/vulkan` 未变：仍是软件 Vulkan 1.0 ICD，没有 WSI。
+
+### 驱动与 OS_5P
+- 新增 ACPI Ring3 驱动 `drivers/acpi.adb` + `apps/drivers/acpi_glue.c` + `apps/drivers/acpi_main.c`，按每驱动一个 `.udrv` 打包；解析 RSDP/RSDT/XSDT/FADT/`_S5`，记录 DMAR，并通过 FADT 执行关机/复位。
+- AHCI 保持单包驱动（每端口 DMA、IDENTIFY、READ/WRITE、FLUSH）。
+- `out/os5p.elf` 仍是 Yuanshuo + IO/287 + FreeBSD 15.1 对象集；默认 `KERNEL.ELF` 不包含 FreeBSD 运行时。
+
+### zhaoxulib、SDK 与 glibc 静态库
+- 新增 `user/lib/zhaoxulib`：ZXE v1.1 shared 库 `libzhaoxu.zxe`，soname 与 per-symbol minor 版本表齐全，导出 13 个函数（version/init、read/write/open/close、puts/putn、map/unmap、spawn/wait、uptime）。
+- 新增 `user/zhaoxulib_demo.c`：通过 `.zxe.deps`/`.zxe.imports`/`.zxe.versions` 动态导入 `libzhaoxu.zxe`。`ZXE11_BOOT_TEST=1` 启动后输出 `[zhaoxulib] version 1.1 OK`、`map/unmap OK`、`file read OK`、`uptime ms …`、`DEMO PASS` 与 `[zxe11] zhaoxulib exit 0`。
+- 已知时序问题：如果先跑完两个 ZXE v1.1 进程再启动第三个，第三个进程可能停在解释器入口之前；启动测试把 zhaoxulib 客户端放在最前面以覆盖全部三项，这一调度/回收交互仍在跟踪。
+- 新增 `tools/sdk.py` 与 `make sdk`：生成 `out/zhaoxu-sdk-<version>/` 和 `.tar.xz`，含 `userlib.h`、`zhaoxulib.h`、`zxe_format.h`、ADE/ZAF 头、`libzhaoxu.zxe`、`libzxe.zxe`、`ld-zxe.zxe`、示例、`zxe-pack.py`/`zxe-check.py`，以及 glibc 静态 sysroot（存在时）。说明见 `docs/SDK.md`。
+- glibc 2.44 静态 `libc.a` 已可构建（26.5 MB，含 crt1/crti/crtn/libm/libpthread），头文件可安装到 `$HOME/glibc-build/sysroot`；`tools/glibc.py` 通过追加 `-fPIC` 的 CC 包装器适配 Zhaoxu 的 1 TiB 用户基址。干净的 PIC 重编目前停在 `elf` 的 x86 dl-procinfo sysdeps 片段，未完成。
+
+### 内核缺陷修复（GBM 回归发现）
+- `memfd_release` 原先把 `memfd->physical[MEMFD_MAX_PAGES]`（64 MiB / 4 KiB = 16384 项，128 KiB）复制到 16 KiB 的内核线程栈上，释放任何 memfd 都会越界写坏相邻内存；创建/销毁 GBM surface 的三块 75 页缓冲后稳定触发 `iretq` GPF（vector 13，error 0x7000/0xa000）。
+- 现在最后一个引用消失后 memfd 已私有，直接在锁外就地释放页面并 `kfree`，不再使用大栈数组。GBM 回归随后 `GBM_TEST exit 0` 且无 panic。
+
+### 未完成
+- Mesa 25.3.6 未移植成功：glibc 2.44 的 NPTL/netdeps 仍未构建到 `libc.a`，因此镜像不含 Mesa/glibc。
+- Vulkan 无 WSI；过渡 VFS 无符号链接节点与 `setitimer`。
+
 ## 0.8.1 「Cedar」
 
 ### Ring3 驱动拆分为每驱动一个 `.udrv`（规则 60）

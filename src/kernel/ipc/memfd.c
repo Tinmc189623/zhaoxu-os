@@ -98,15 +98,18 @@ void memfd_release(struct memfd *memfd)
         return;
     }
     u32 pages = memfd->pages;
-    u64 physical[MEMFD_MAX_PAGES];
-    for (u32 i = 0; i < pages; i++)
-        physical[i] = memfd->physical[i];
     memfd->pages = 0;
     g_memfd_pages = g_memfd_pages >= pages ? g_memfd_pages - pages : 0;
     spin_unlock_irqrestore(&g_memfd_lock, lock);
 
-    for (u32 i = 0; i < pages; i++)
-        pmm_free_page(physical[i]);
+    /* The last reference is gone, so the object is private: free the pages
+     * in place instead of copying 16384 u64s onto the 16 KiB kernel stack
+     * (that array alone is 128 KiB and corrupted the neighbouring memory). */
+    for (u32 i = 0; i < pages; i++) {
+        u64 physical = memfd->physical[i];
+        memfd->physical[i] = 0;
+        pmm_free_page(physical);
+    }
     kfree(memfd);
 }
 

@@ -106,6 +106,10 @@ FT_BOOT_TEST ?= 0
 CFLAGS += -DFT_BOOT_TEST=$(FT_BOOT_TEST)
 GL_BOOT_TEST ?= 0
 CFLAGS += -DGL_BOOT_TEST=$(GL_BOOT_TEST)
+GLC_BOOT_TEST ?= 0
+CFLAGS += -DGLC_BOOT_TEST=$(GLC_BOOT_TEST)
+GBM_BOOT_TEST ?= 0
+CFLAGS += -DGBM_BOOT_TEST=$(GBM_BOOT_TEST)
 VK_BOOT_TEST ?= 0
 CFLAGS += -DVK_BOOT_TEST=$(VK_BOOT_TEST)
 FE_BOOT_TEST ?= 0
@@ -166,6 +170,16 @@ GL_STAMP := $(BUILD)/gl-$(GL_BOOT_TEST).stamp
 $(BUILD)/gl-%.stamp:
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/gl-*.stamp
+	@touch $@
+GBM_STAMP := $(BUILD)/gbm-$(GBM_BOOT_TEST).stamp
+$(BUILD)/gbm-%.stamp:
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/gbm-*.stamp
+	@touch $@
+GLC_STAMP := $(BUILD)/glc-$(GLC_BOOT_TEST).stamp
+$(BUILD)/glc-%.stamp:
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/glc-*.stamp
 	@touch $@
 VK_STAMP := $(BUILD)/vk-$(VK_BOOT_TEST).stamp
 $(BUILD)/vk-%.stamp:
@@ -242,7 +256,7 @@ $(BUILD)/io287-%.stamp:
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/io287-*.stamp
 	@touch $@
-$(BUILD)/kernel/main.o: $(M0_STAMP) $(M5_STAMP) $(WLSTOCK_STAMP) $(FT_STAMP) $(GL_STAMP) $(VK_STAMP) $(FE_STAMP) $(POSIX_STAMP) $(NLIBC_STAMP) $(TOYBOX_STAMP) $(PANIC_STAMP) $(SPLASH_STAMP) $(BRK_STAMP) $(ABI_STAMP) $(KEXT_STAMP) $(ZXE11_STAMP) $(CSH_STAMP) $(PERSONALITY_STAMP) $(FREEBSD_STAMP) $(IO287_STAMP)
+$(BUILD)/kernel/main.o: $(M0_STAMP) $(M5_STAMP) $(WLSTOCK_STAMP) $(FT_STAMP) $(GL_STAMP) $(GBM_STAMP) $(GLC_STAMP) $(VK_STAMP) $(FE_STAMP) $(POSIX_STAMP) $(NLIBC_STAMP) $(TOYBOX_STAMP) $(PANIC_STAMP) $(SPLASH_STAMP) $(BRK_STAMP) $(ABI_STAMP) $(KEXT_STAMP) $(ZXE11_STAMP) $(CSH_STAMP) $(PERSONALITY_STAMP) $(FREEBSD_STAMP) $(IO287_STAMP)
 # The self-test body is compiled out unless the flag is on, so the object
 # must follow the flag as well.
 $(BUILD)/kernel/personality/selftest.o: $(PERSONALITY_STAMP)
@@ -329,6 +343,9 @@ C_SRCS := kernel/main.c \
           kernel/proc/info_syscall.c \
           kernel/proc/zxe_loader.c \
           kernel/proc/syscall.c \
+          kernel/proc/linux_abi.c \
+          kernel/proc/linux_abi2.c \
+          kernel/proc/clone.c \
           kernel/proc/tty.c \
           kernel/proc/pty.c \
           kernel/proc/io_syscall.c \
@@ -828,6 +845,39 @@ $(BUILD)/gl_test.uelf: user/gl_test.c $(GL_SRCS) $(GL_HDRS) user/user.ld
 	$(CC) $(GL_CFLAGS) -Iuser $(USER_LDFLAGS) -Wl,--gc-sections -o $@ \
 	  user/gl_test.c $(GL_SRCS)
 
+# ---- GBM buffer management -------------------------------------------
+# memfd-backed buffers: the same descriptor is mmap-able by the client,
+# passable over SCM_RIGHTS to the Wayland server and scannable by /bin/display.
+GBM_SRCS := user/lib/gbm/gbm.c user/userlib.c
+GBM_HDRS := user/lib/gbm/gbm.h user/userlib.h
+
+$(BUILD)/gbm_test.uelf: user/gbm_test.c $(GBM_SRCS) $(GBM_HDRS) user/user.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Iuser -Iuser/lib/gbm $(USER_LDFLAGS) -o $@ \
+	  user/gbm_test.c $(GBM_SRCS)
+
+# ---- static glibc program (requires tools/glibc.py) -------------------
+# Built from the port's sysroot with the cross compiler.  The 1 TiB text
+# segment keeps user code out of the 0-64 GiB identity map and the forced
+# unwind/TLS symbols pull the weak static-libc helpers out of libc.a.
+GLC_SYSROOT ?= $(HOME)/glibc-build/sysroot
+GLC_CC ?= $(HOME)/gcc-build/install/bin/x86_64-zhaoxu-gcc
+GLC_LIB := $(GLC_SYSROOT)/usr/lib
+
+$(OUT)/hello_glibc: user/glibc_hello.c $(GLC_LIB)/libc.a
+	@mkdir -p $(OUT)
+	@test -f $(GLC_LIB)/libc.a || { \
+	  echo "glibc sysroot missing at $(GLC_SYSROOT); run tools/glibc.py"; \
+	  exit 1; }
+	$(GLC_CC) -isystem $(GLC_SYSROOT)/usr/include -nostdlib -static \
+	  -no-pie -O2 -fPIC -Wl,-Ttext-segment=0x10000000000 \
+	  $(GLC_LIB)/crt1.o $(GLC_LIB)/crti.o user/glibc_hello.c \
+	  $(GLC_LIB)/crtn.o \
+	  -Wl,-u,__pthread_unwind -Wl,-u,__call_tls_dtors \
+	  -Wl,-u,__printf_buffer_flush_obstack \
+	  -Wl,-u,__printf_buffer_flush_dprintf \
+	  -L$(GLC_LIB) -lc -lgcc -o $@
+
 # ---- Vulkan software ICD (rule 37) -----------------------------------
 # The ICD and its SPIR-V interpreter use scalar floats, so they opt out of
 # -mno-sse like the OpenGL and FreeType sources.
@@ -919,7 +969,7 @@ DRV_ADAFLAGS := -c -gnatp -gnat2022 -O2 -fpie -fno-stack-protector \
 DRV_ADA_SRCS := drivers/ahci.adb drivers/ide.adb \
                 drivers/pci.adb drivers/pcie.adb \
                 drivers/ps2.adb drivers/mouse.adb drivers/serial.adb \
-                drivers/xhci.adb drivers/usb_msc.adb
+                drivers/acpi.adb drivers/xhci.adb drivers/usb_msc.adb
 DRV_ADA_OBJS := $(patsubst drivers/%.adb,$(DRV_BUILD)/ada/%.o,$(DRV_ADA_SRCS))
 DRV_COMMON_SRCS := apps/drivers/common/runtime.c apps/drivers/glue.c \
                    user/userlib.c kernel/lib/printf.c
@@ -1011,6 +1061,7 @@ $(eval $(call DRV_BUNDLE,ehci,apps/drivers/ehci.c,$(DRV_PCI_ADA)))
 $(eval $(call DRV_BUNDLE,ohci,apps/drivers/ohci.c,$(DRV_PCI_ADA)))
 $(eval $(call DRV_BUNDLE,i2c,apps/drivers/i2c_dw.c,$(DRV_PCI_ADA)))
 $(eval $(call DRV_BUNDLE,spi,apps/drivers/spi_pch.c,$(DRV_PCI_ADA)))
+$(eval $(call DRV_BUNDLE,acpi,apps/drivers/acpi_glue.c,$(DRV_BUILD)/ada/acpi.o $(DRV_PCI_ADA)))
 # The thermal sensor needs the I2C controller driver; it cannot be a standalone
 # one-driver bundle yet, so it is not shipped (rule 60).
 
@@ -1065,6 +1116,36 @@ $(RAMFS)/data/ZTESTDL.ZXE: $(OUT)/zxe11_dl.zxe
 	cp $< $@
 RAMFS_FILES += $(RAMFS)/lib/libzxe.zxe $(RAMFS)/data/ZTESTDL.ZXE
 
+# zhaoxulib: the native userland runtime, a ZXE v1.1 shared library with a
+# stable exported ABI and per-symbol minor versions.
+ZLIB_SRCS := user/lib/zhaoxulib/zhaoxulib.c
+ZLIB_HDRS := user/lib/zhaoxulib/zhaoxulib.h
+$(BUILD)/libzhaoxu.uelf: $(ZLIB_SRCS) $(ZLIB_HDRS) user/user.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(USER_CFLAGS) -Iuser/lib/zhaoxulib $(USER_LDFLAGS) -o $@ \
+	  $(ZLIB_SRCS)
+$(OUT)/libzhaoxu.zxe: $(BUILD)/libzhaoxu.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py --v11 --shared $< $@
+$(RAMFS)/lib/libzhaoxu.zxe: $(OUT)/libzhaoxu.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+RAMFS_FILES += $(RAMFS)/lib/libzhaoxu.zxe
+
+# Client that imports libzhaoxu.zxe through the ZXE v1.1 dynamic linker.
+$(BUILD)/zhaoxulib_demo.uelf: user/zhaoxulib_demo.c user/userlib.c \
+                              user/userlib.h $(ZLIB_HDRS) user/user.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(USER_CFLAGS) -Iuser $(USER_LDFLAGS) -o $@ \
+	  user/zhaoxulib_demo.c user/userlib.c
+$(OUT)/zhaoxulib_demo.zxe: $(BUILD)/zhaoxulib_demo.uelf tools/zxe-pack.py
+	@mkdir -p $(OUT)
+	$(PYTHON) tools/zxe-pack.py --v11 $< $@
+$(RAMFS)/data/ZHAOXULIB_DEMO.ZXE: $(OUT)/zhaoxulib_demo.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+RAMFS_FILES += $(RAMFS)/data/ZHAOXULIB_DEMO.ZXE
+
 # OS_5P kext bundle (rule 50).  Rule 62 keeps extensions out of /boot, so
 # bundles live under /lib/kext.  The self-test kext ships only in test builds;
 # a production image autoloads whatever an administrator installs there.
@@ -1098,10 +1179,24 @@ ifeq ($(BRK_BOOT_TEST),1)
 RAMFS_FILES += $(RAMFS)/data/BRK_TEST.ZXE
 endif
 
+ifeq ($(GBM_BOOT_TEST),1)
+RAMFS_FILES += $(RAMFS)/data/GBM_TEST.ZXE
+endif
+
+ifeq ($(GLC_BOOT_TEST),1)
+RAMFS_FILES += $(RAMFS)/data/HELLO_GLIBC
+endif
+$(RAMFS)/data/HELLO_GLIBC: $(OUT)/hello_glibc
+	@mkdir -p $(dir $@)
+	cp $< $@
+
 ifeq ($(ABI_BOOT_TEST),1)
 RAMFS_FILES += $(RAMFS)/data/ANON_TEST.ZXE $(RAMFS)/data/TLS_TEST.ZXE \
                $(RAMFS)/data/FUTEX_TEST.ZXE $(RAMFS)/data/SIGNAL_TEST.ZXE \
-               $(RAMFS)/data/INFO_TEST.ZXE $(RAMFS)/data/ELF_TEST.BIN
+               $(RAMFS)/data/INFO_TEST.ZXE $(RAMFS)/data/ELF_TEST.BIN \
+               $(RAMFS)/data/LINUX_ABI_TEST.ZXE \
+               $(RAMFS)/data/LINUX_ABI2_TEST.ZXE \
+               $(RAMFS)/data/CLONE_TEST.ZXE
 endif
 
 $(RAMFS)/usr/share/cursors/%: initramfs/usr/share/cursors/%
@@ -1299,6 +1394,26 @@ $(RAMFS)/data/BRK_TEST.ZXE: $(OUT)/brk_test.zxe
 
 # Anonymous mapping regression (SYS_MMAP/SYS_MUNMAP/SYS_MPROTECT).
 $(RAMFS)/data/ANON_TEST.ZXE: $(OUT)/anon_test.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# Linux ABI regression (SYS_OPENAT..SYS_SETSID, 118-146).
+$(RAMFS)/data/LINUX_ABI_TEST.ZXE: $(OUT)/linux_abi_test.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# GBM buffer regression.
+$(RAMFS)/data/GBM_TEST.ZXE: $(OUT)/gbm_test.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# Linux ABI second batch regression (SYS_STATX..SYS_RT_TGSIGQUEUEINFO).
+$(RAMFS)/data/LINUX_ABI2_TEST.ZXE: $(OUT)/linux_abi2_test.zxe
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# clone() thread regression (SYS_CLONE/SYS_EXIT).
+$(RAMFS)/data/CLONE_TEST.ZXE: $(OUT)/clone_test.zxe
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -1594,6 +1709,11 @@ os5p-full-iso:
 	@cp $(OUT)/os5p.elf $(OUT)/kernel.elf
 	@rm -f $(ISO)
 	@$(MAKE) -o $(OUT)/kernel.elf iso ISO_CMDLINE=bsd=full
+
+# Assemble the native SDK (headers, libzhaoxulib, ZXE packer/checker,
+# examples, and the glibc sysroot when it has been built).
+sdk: $(OUT)/libzhaoxu.zxe $(OUT)/libzxe.zxe $(OUT)/ld-zxe.zxe
+	$(PYTHON) tools/sdk.py
 
 # Regenerate docs/PROJECT_TREE.md from the tree on disk.
 tree-doc:

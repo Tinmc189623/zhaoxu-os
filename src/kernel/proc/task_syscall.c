@@ -70,12 +70,36 @@ long sys_set_tid_address(struct process *process, u64 pointer)
     return (long)thread->tid;
 }
 
-/* exit_group ends the process; a single kernel thread carries it here. */
+/* SYS_EXIT ends one thread.  With clone() threads alive the process keeps
+ * running; only the last thread turns it into a zombie. */
+void sys_thread_exit(struct process *process, int status)
+    __attribute__((noreturn));
+void sys_thread_exit(struct process *process, int status)
+{
+    if (!process)
+        yuanshuo_kthread_exit();
+
+    struct thread *thread = sched_current();
+    if (thread && thread->clear_child_tid) {
+        u32 zero = 0;
+        process_user_write(process, thread->clear_child_tid, &zero,
+                           sizeof(zero));
+        thread->clear_child_tid = 0;
+    }
+    int remaining =
+        __atomic_sub_fetch(&process->thread_count, 1, __ATOMIC_ACQ_REL);
+    if (remaining <= 0)
+        process_exit_current(status);
+    yuanshuo_kthread_exit();
+}
+
+/* exit_group ends the process; every thread shares its fate. */
 void sys_exit_group(struct process *process, int status)
     __attribute__((noreturn));
 void sys_exit_group(struct process *process, int status)
 {
-    (void)process;
+    if (process)
+        process->exiting = 1;
     process_exit_current(status);
 }
 

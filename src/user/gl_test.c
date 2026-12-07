@@ -385,6 +385,164 @@ static int test_read_pixels(void)
     return glGetError() == GL_NO_ERROR;
 }
 
+/* Linear fog halves a red quad at eye distance 0.5. */
+static int test_fog(void)
+{
+    reset_frame();
+    glEnable(GL_FOG);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 0);
+    glFogf(GL_FOG_END, 1);
+    GLfloat fog_color[4] = {0, 0, 0, 1};
+    glFogfv(GL_FOG_COLOR, fog_color);
+    glColor3f(1, 0, 0);
+    glBegin(GL_QUADS);
+    /* Keep the quad near the view axis: GL fog uses the eye-space distance,
+     * so wide corners would be fully fogged and hide the interpolation. */
+    glVertex3f(-0.1f, -0.1f, 0.5f);
+    glVertex3f(0.1f, -0.1f, 0.5f);
+    glVertex3f(0.1f, 0.1f, 0.5f);
+    glVertex3f(-0.1f, 0.1f, 0.5f);
+    glEnd();
+    int ok = expect_rgb_near(TEST_W / 2, TEST_H / 2, 122, 0, 0, 8);
+    glDisable(GL_FOG);
+    return ok && glGetError() == GL_NO_ERROR;
+}
+
+/* glDrawArrays over a GL_FLOAT vertex array draws the same triangle. */
+static int test_vertex_arrays(void)
+{
+    reset_frame();
+    static const GLfloat vertices[6] = {
+        -0.8f, -0.8f, 0.8f, -0.8f, 0.0f, 0.8f,
+    };
+    glColor3f(0, 1, 0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, vertices);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    if (!expect_rgb(TEST_W / 2, 76, 0, 255, 0))
+        return 0;
+    return glGetError() == GL_NO_ERROR;
+}
+
+/* Query surface: strings, limits and enable state. */
+static int test_queries(void)
+{
+    const GLubyte *version = glGetString(GL_VERSION);
+    if (!version || version[0] != '1')
+        return 0;
+    if (!glGetString(GL_RENDERER) || !glGetString(GL_VENDOR))
+        return 0;
+    GLint maximum = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum);
+    if (maximum != 512)
+        return 0;
+    glDisable(GL_CULL_FACE);
+    if (glIsEnabled(GL_CULL_FACE) != GL_FALSE)
+        return 0;
+    glEnable(GL_CULL_FACE);
+    if (glIsEnabled(GL_CULL_FACE) != GL_TRUE)
+        return 0;
+    glDisable(GL_CULL_FACE);
+    GLfloat width = 0;
+    glLineWidth(3);
+    glGetFloatv(GL_LINE_WIDTH, &width);
+    glLineWidth(1);
+    if (width != 3)
+        return 0;
+    return glGetError() == GL_NO_ERROR;
+}
+
+/* Wireframe mode leaves the triangle interior at the clear colour. */
+static int test_polygon_mode(void)
+{
+    reset_frame();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glColor3f(1, 0, 0);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-0.9f, -0.9f);
+    glVertex2f(0.9f, -0.9f);
+    glVertex2f(0.0f, 0.9f);
+    glEnd();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    if (!expect_rgb(TEST_W / 2, 60, 0, 0, 0))
+        return 0;
+    return glGetError() == GL_NO_ERROR;
+}
+
+/* glTexSubImage2D replaces uploaded texels. */
+static int test_tex_subimage(void)
+{
+    reset_frame();
+    GLubyte blue[4 * 4 * 4];
+    GLubyte red[2 * 2 * 4];
+    for (int i = 0; i < 4 * 4; i++) {
+        blue[i * 4 + 0] = 0;
+        blue[i * 4 + 1] = 0;
+        blue[i * 4 + 2] = 255;
+        blue[i * 4 + 3] = 255;
+    }
+    for (int i = 0; i < 2 * 2; i++) {
+        red[i * 4 + 0] = 255;
+        red[i * 4 + 1] = 0;
+        red[i * 4 + 2] = 0;
+        red[i * 4 + 3] = 255;
+    }
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, blue);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RGBA,
+                    GL_UNSIGNED_BYTE, red);
+    glEnable(GL_TEXTURE_2D);
+    glColor3f(1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0);
+    glVertex2f(-1, -1);
+    glTexCoord2f(1, 0);
+    glVertex2f(1, -1);
+    glTexCoord2f(1, 1);
+    glVertex2f(1, 1);
+    glTexCoord2f(0, 1);
+    glVertex2f(-1, 1);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    /* The lower-left texel region is red; the viewport flips y. */
+    int ok = expect_rgb(TEST_W / 4, TEST_H * 3 / 4, 255, 0, 0) ||
+             expect_rgb(TEST_W / 4, TEST_H / 4, 255, 0, 0);
+    glDeleteTextures(1, &texture);
+    return ok && glGetError() == GL_NO_ERROR;
+}
+
+/* Compiling a list must not draw; calling it replays the recorded quad. */
+static int test_display_list(void)
+{
+    reset_frame();
+    GLuint list = glGenLists(1);
+    if (!list)
+        return 0;
+    glNewList(list, GL_COMPILE);
+    glColor3f(1, 0, 0);
+    glBegin(GL_QUADS);
+    glVertex2f(-0.5f, -0.5f);
+    glVertex2f(0.5f, -0.5f);
+    glVertex2f(0.5f, 0.5f);
+    glVertex2f(-0.5f, 0.5f);
+    glEnd();
+    glEndList();
+    if (!expect_rgb(TEST_W / 2, TEST_H / 2, 0, 0, 0))
+        return 0;
+    glCallList(list);
+    glDeleteLists(list, 1);
+    if (!expect_rgb(TEST_W / 2, TEST_H / 2, 255, 0, 0))
+        return 0;
+    return glGetError() == GL_NO_ERROR;
+}
+
 int user_main(long *stack)
 {
     (void)stack;
@@ -462,6 +620,42 @@ int user_main(long *stack)
         return 1;
     }
     u_puts("[gl ] readpixels PASS\n");
+
+    if (!test_fog()) {
+        u_puts("[gl ] fog FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] fog PASS\n");
+
+    if (!test_vertex_arrays()) {
+        u_puts("[gl ] vertexarray FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] vertexarray PASS\n");
+
+    if (!test_queries()) {
+        u_puts("[gl ] queries FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] queries PASS\n");
+
+    if (!test_polygon_mode()) {
+        u_puts("[gl ] polygon mode FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] polygon mode PASS\n");
+
+    if (!test_tex_subimage()) {
+        u_puts("[gl ] texsub FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] texsub PASS\n");
+
+    if (!test_display_list()) {
+        u_puts("[gl ] display list FAIL\n");
+        return 1;
+    }
+    u_puts("[gl ] display list PASS\n");
 
     zosgl_detach();
     u_puts("[gl ] OpenGL PASS\n");

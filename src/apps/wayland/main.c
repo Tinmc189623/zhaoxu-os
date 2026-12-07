@@ -28,7 +28,9 @@ enum object_type {
     OBJ_XDG_TOPLEVEL,
     OBJ_SEAT,
     OBJ_POINTER,
-    OBJ_KEYBOARD
+    OBJ_KEYBOARD,
+    OBJ_REGION,
+    OBJ_OUTPUT
 };
 
 struct object {
@@ -44,6 +46,8 @@ struct object {
     u32 format;
     u32 pool_id;
     u32 buffer_id;
+    u64 map_address;
+    u64 map_size;
 };
 
 static struct object g_objects[MAX_OBJECTS];
@@ -78,6 +82,11 @@ static u32 g_surface_id;
 static u32 g_toplevel_id;
 static u32 g_pointer_id;
 static u32 g_keyboard_id;
+/* The client's frame callback from wl_surface.frame(), and the buffer it
+ * attached most recently (released after the next composite). */
+static u32 g_frame_callback;
+static u32 g_attached_buffer;
+static u32 g_configure_serial;
 static const u32 *g_client_pixels;
 static u32 g_client_width;
 static u32 g_client_height;
@@ -337,6 +346,31 @@ static void send_done(u32 callback, u32 data)
     send_all(message, at);
 }
 
+/* wl_shm.format: the server offers ARGB8888 (0) and XRGB8888 (1). */
+static void send_shm_format(u32 shm, u32 format)
+{
+    u8 message[16];
+    u32 at = put_header(message, shm, 0);
+    at = put_u32(message, at, format);
+    finish_message(message, at);
+    send_all(message, at);
+}
+
+/* wl_buffer.release: the compositor is done with the client pixels. */
+static void send_buffer_release(u32 buffer)
+{
+    u8 message[8];
+    finish_message(message, put_header(message, buffer, 0));
+    send_all(message, 8);
+}
+
+/* wl_callback.done: arm the client's frame callback for this commit. */
+static void send_frame_done(u32 callback, u32 time_ms)
+{
+    send_done(callback, time_ms);
+    g_frame_callback = 0;
+}
+
 static u32 g_serial = 1;
 
 static void send_xdg_configure(u32 toplevel, u32 surface)
@@ -349,8 +383,50 @@ static void send_xdg_configure(u32 toplevel, u32 surface)
     finish_message(message, at);
     send_all(message, at);
 
+    g_configure_serial = g_serial++;
     at = put_header(message, surface, 0);
+    at = put_u32(message, at, g_configure_serial);
+    finish_message(message, at);
+    send_all(message, at);
+}
+
+/* wl_keyboard.modifiers after enter so clients see a zeroed modifier state. */
+static void send_keyboard_modifiers(u32 keyboard)
+{
+    u8 message[32];
+    u32 at = put_header(message, keyboard, 4);
     at = put_u32(message, at, g_serial++);
+    at = put_u32(message, at, 0);
+    at = put_u32(message, at, 0);
+    at = put_u32(message, at, 0);
+    at = put_u32(message, at, 0);
+    finish_message(message, at);
+    send_all(message, at);
+}
+
+/* wl_output v1: geometry (opcode 0) and the current mode (opcode 1). */
+static void send_output_description(u32 output)
+{
+    u8 message[128];
+    u32 at = put_header(message, output, 0);
+    at = put_u32(message, at, 0);        /* x */
+    at = put_u32(message, at, 0);        /* y */
+    at = put_u32(message, at, 300);      /* physical width, mm */
+    at = put_u32(message, at, 200);      /* physical height, mm */
+    at = put_u32(message, at, 0);        /* subpixel: unknown */
+    at = put_string(message, at, "Zhaoxu");
+    at = put_string(message, at, "Virtual");
+    at = put_u32(message, at, 0);        /* transform: normal */
+    finish_message(message, at);
+    send_all(message, at);
+
+    u32 width = g_out_width ? g_out_width : 1024;
+    u32 height = g_out_height ? g_out_height : 768;
+    at = put_header(message, output, 1);
+    at = put_u32(message, at, 0x2);      /* current | preferred */
+    at = put_u32(message, at, width);
+    at = put_u32(message, at, height);
+    at = put_u32(message, at, 60000);    /* refresh, mHz */
     finish_message(message, at);
     send_all(message, at);
 }
@@ -628,6 +704,7 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
                 send_global(registry_id, 2, "wl_shm", 1);
                 send_global(registry_id, 3, "xdg_wm_base", 1);
                 send_global(registry_id, 4, "wl_seat", 1);
+                send_global(registry_id, 5, "wl_output", 1);
             }
         }
         break;
@@ -646,19 +723,30 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
             new_id = get_u32(message, at);
             if (str_equal(interface, "wl_compositor"))
                 object_new(new_id, OBJ_COMPOSITOR);
-            else if (str_equal(interface, "wl_shm"))
+            else if (str_equal(interface, "wl_shm")) {
                 object_new(new_id, OBJ_SHM);
-            else if (str_equal(interface, "xdg_wm_base"))
+                send_shm_format(new_id, 0);   /* ARGB8888 */
+                send_shm_format(new_id, 1);   /* XRGB8888 */
+            } else if (str_equal(interface, "xdg_wm_base"))
                 object_new(new_id, OBJ_XDG_WM_BASE);
             else if (str_equal(interface, "wl_seat")) {
                 object_new(new_id, OBJ_SEAT);
                 send_seat_caps(new_id);
+            } else if (str_equal(interface, "wl_output")) {
+                object_new(new_id, OBJ_OUTPUT);
+                send_output_description(new_id);
             }
         }
         break;
     case OBJ_COMPOSITOR:
         if (opcode == 0 && size >= 12)
             object_new(get_u32(message, 8), OBJ_SURFACE);
+        else if (opcode == 1 && size >= 12)
+            object_new(get_u32(message, 8), OBJ_REGION);
+        break;
+    case OBJ_REGION:
+        /* wl_region.add/subtract are advisory: the compositor clips a single
+         * toplevel to the output, so the region is accepted and ignored. */
         break;
     case OBJ_SHM:
         if (opcode == 0 && size >= 16) {
@@ -684,7 +772,26 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
                 buffer->stride = get_u32(message, 24);
                 buffer->format = get_u32(message, 28);
             }
+        } else if (opcode == 1 && size >= 12) {
+            /* wl_shm_pool.resize: drop the mapping so commit remaps. */
+            u32 new_size = get_u32(message, 8);
+            if (object->map_address) {
+                sys_munmap((void *)(uintptr_t)object->map_address, object->map_size);
+                object->map_address = 0;
+                object->map_size = 0;
+            }
+            object->size = new_size;
+        } else if (opcode == 2) {
+            if (object->map_address)
+                sys_munmap((void *)(uintptr_t)object->map_address, object->map_size);
+            if (object->fd >= 0)
+                sys_close(object->fd);
+            object->used = 0;
         }
+        break;
+    case OBJ_BUFFER:
+        if (opcode == 0)
+            object->used = 0;
         break;
     case OBJ_XDG_WM_BASE:
         if (opcode == 2 && size >= 16) {
@@ -693,6 +800,9 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
             struct object *xdg = object_new(new_id, OBJ_XDG_SURFACE);
             if (xdg)
                 xdg->buffer_id = surface;
+        } else if (opcode == 3) {
+            /* xdg_wm_base.pong: the client is alive. */
+            u_puts("[wayland] xdg pong\n");
         }
         break;
     case OBJ_XDG_SURFACE:
@@ -703,10 +813,31 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
                 g_surface_id = object->buffer_id;
                 send_xdg_configure(new_id, object->id);
             }
+        } else if (opcode == 3) {
+            /* set_window_geometry: accepted, the toplevel is output-clipped. */
         } else if (opcode == 4 && size >= 12) {
-            u_puts("[wayland] xdg ack_configure ");
-            u_putn((long)get_u32(message, 8));
-            u_puts("\n");
+            u32 serial = get_u32(message, 8);
+            if (serial != g_configure_serial)
+                u_puts("[wayland] stale ack_configure\n");
+            else
+                u_puts("[wayland] xdg ack_configure\n");
+        }
+        break;
+    case OBJ_XDG_TOPLEVEL:
+        if (opcode == 2 && size >= 12) {
+            char title[128];
+            if (get_string(message, size, 8, title, sizeof(title)) == 0) {
+                u_puts("[wayland] title ");
+                u_puts(title);
+                u_puts("\n");
+            }
+        } else if (opcode == 3 && size >= 12) {
+            char app_id[128];
+            if (get_string(message, size, 8, app_id, sizeof(app_id)) == 0) {
+                u_puts("[wayland] app_id ");
+                u_puts(app_id);
+                u_puts("\n");
+            }
         }
         break;
     case OBJ_SEAT:
@@ -726,32 +857,65 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
             if (object_new(new_id, OBJ_KEYBOARD)) {
                 g_keyboard_id = new_id;
                 send_keyboard_keymap(new_id);
-                if (g_surface_id)
+                if (g_surface_id) {
                     send_keyboard_enter(new_id);
+                    send_keyboard_modifiers(new_id);
+                }
             }
+        } else if (opcode == 3) {
+            /* wl_seat.release */
+            object->used = 0;
+        }
+        break;
+    case OBJ_POINTER:
+        /* set_cursor (opcode 0) carries a serial, surface and hotspot; the
+         * compositor keeps its own cursor.  release (opcode 1) drops the
+         * object so a later get_pointer can recreate it. */
+        if (opcode == 1) {
+            g_pointer_id = 0;
+            object->used = 0;
+        }
+        break;
+    case OBJ_KEYBOARD:
+        if (opcode == 0) {
+            g_keyboard_id = 0;
+            object->used = 0;
         }
         break;
     case OBJ_SURFACE:
-        if (opcode == 1 && size >= 12) {
+        if (opcode == 1 && size >= 20) {
             object->buffer_id = get_u32(message, 8);
+            g_attached_buffer = object->buffer_id;
+        } else if (opcode == 3 && size >= 12) {
+            /* wl_surface.frame: fire this callback at the next commit. */
+            struct object *callback =
+                object_new(get_u32(message, 8), OBJ_CALLBACK);
+            if (callback)
+                g_frame_callback = callback->id;
         } else if (opcode == 6) {
             struct object *buffer = object_find(object->buffer_id);
             if (!buffer)
                 break;
             struct object *pool = object_find(buffer->pool_id);
-            if (!pool || pool->fd < 0)
+            if (!pool || pool->fd < 0 || pool->size == 0)
                 break;
-            struct zos_mmap_args args;
-            args.address = 0;
-            args.length = pool->size;
-            args.protection = 1;
-            args.flags = 1;
-            args.fd = pool->fd;
-            args.offset = 0;
-            long mapped = sys_mmap(&args);
-            if (mapped < 0)
-                break;
-            const u32 *pixels = (const u32 *)(uintptr_t)mapped;
+            if (!pool->map_address || pool->map_size < pool->size) {
+                if (pool->map_address)
+                    sys_munmap((void *)(uintptr_t)pool->map_address, pool->map_size);
+                struct zos_mmap_args args;
+                args.address = 0;
+                args.length = pool->size;
+                args.protection = 1;
+                args.flags = 1;
+                args.fd = pool->fd;
+                args.offset = 0;
+                long mapped = sys_mmap(&args);
+                if (mapped < 0)
+                    break;
+                pool->map_address = (u64)mapped;
+                pool->map_size = pool->size;
+            }
+            const u32 *pixels = (const u32 *)(uintptr_t)pool->map_address;
             u32 pixel = pixels[buffer->offset / 4];
             u_puts("[wayland] commit ");
             u_putn((long)buffer->width);
@@ -767,6 +931,12 @@ static int dispatch(u32 id, u16 opcode, const u8 *message, u32 size)
             g_client_height = buffer->height;
             g_client_stride = buffer->stride;
             composite();
+            if (g_attached_buffer) {
+                send_buffer_release(g_attached_buffer);
+                g_attached_buffer = 0;
+            }
+            if (g_frame_callback)
+                send_frame_done(g_frame_callback, (u32)sys_uptime());
         }
         break;
     default:

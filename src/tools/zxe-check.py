@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate packed ZXE v1 files against the native dynamic design spec.
+"""Validate packed ZXE v1/v1.1 images against the native dynamic design spec.
 
 Usage: python3 zxe-check.py file.zxe [file.zxe ...]
 """
@@ -10,7 +10,8 @@ from itertools import combinations
 from pathlib import Path
 
 MAGIC = b"ZXE\x00"
-VERSION = 1
+VERSION_V1 = 1
+VERSION_V11 = 2
 MACHINE = 0x003E
 HEADER_SIZE = 128
 DIR_ENTRY = 24
@@ -27,10 +28,19 @@ TABLE_KINDS = {
     1: ("segments", 48), 2: ("dependencies", 16), 3: ("imports", 16),
     4: ("exports", 24), 5: ("relocations", 24), 6: ("strings", 1),
 }
+# ZXE v1.1 adds per-library identity and symbol-version tables.
+TABLE_KINDS_V11 = dict(TABLE_KINDS)
+TABLE_KINDS_V11.update({
+    7: ("soname", 1), 8: ("rpath", 1),
+    9: ("import_versions", 8), 10: ("export_versions", 8),
+    11: ("interp", 1),
+})
 SEGMENT_PERMS = {1: 0b101, 2: 0b001, 3: 0b011, 4: 0b011}
 RELOC_TYPES = (1, 2, 3, 4)
 TABLE_LIMITS = {1: MAX_SEGMENTS, 2: MAX_DEPS, 3: MAX_IMPORTS,
-                4: MAX_EXPORTS, 5: MAX_RELOCS, 6: MAX_STRINGS}
+                4: MAX_EXPORTS, 5: MAX_RELOCS, 6: MAX_STRINGS,
+                7: 256, 8: 1024, 9: MAX_IMPORTS, 10: MAX_EXPORTS,
+                11: 512}
 ESCAPES = {0x07: "\\a", 0x08: "\\b", 0x09: "\\t", 0x0A: "\\n",
            0x0B: "\\v", 0x0C: "\\f", 0x0D: "\\r", 0x1B: "\\e"}
 
@@ -122,7 +132,10 @@ def validate(path):
     check(magic == MAGIC, path, f"bad magic {ruby_inspect(magic)}")
     version, machine, header_size, flags, dir_entry, dir_count = \
         read_fields(data, 4, [2, 2, 2, 2, 2, 2])
-    check(version == VERSION, path, f"version {to_s(version)} != 1")
+    check(version in (VERSION_V1, VERSION_V11), path,
+          f"version {to_s(version)} not 1 or 2")
+    v11 = version == VERSION_V11
+    table_kinds = TABLE_KINDS_V11 if v11 else TABLE_KINDS
     check(machine == MACHINE, path,
           f"machine 0x{hexstr(machine)} != 0x3e")
     check(header_size == HEADER_SIZE, path,
@@ -172,9 +185,10 @@ def validate(path):
               f"table {to_s(d['kind'])} offset not aligned")
         check(d["offset"] >= dir_end, path,
               f"table {to_s(d['kind'])} overlaps directory")
-        expected = TABLE_KINDS.get(d["kind"])
+        expected = table_kinds.get(d["kind"])
         if expected is None:
-            check((d["flags"] & 1) == 0, path,
+            # A v1 image may not carry v1.1-only tables even as optional.
+            check((d["flags"] & 1) == 0 and d["kind"] <= 6, path,
                   f"unknown required table kind {to_s(d['kind'])}")
             check(d["entry_size"] > 0, path,
                   "unknown table entry_size zero")
@@ -195,13 +209,44 @@ def validate(path):
 
     tables = {}
     for d in dirs:
-        if d["kind"] in TABLE_KINDS:
+        if d["kind"] in table_kinds:
             tables[d["kind"]] = (d["offset"], d["count"])
     check(1 in tables and tables[1][1] > 0, path, "missing segment table")
     check(6 in tables and tables[6][1] > 0, path, "missing string table")
 
     strings_offset, strings_size = tables[6]
     strings = data[strings_offset:strings_offset + strings_size]
+
+    def table_bytes(kind):
+        """Raw bytes of one byte/row table, or None when absent."""
+        if kind not in tables:
+            return None
+        offset, count = tables[kind]
+        return data[offset:offset + count]
+
+    if v11:
+        # ZXE v1.1 identity tables are optional (the loader validates them
+        # only when the count is non-zero), so absent tables are fine.
+        for kind, label, limit in ((7, "soname", 256), (8, "rpath", 1024),
+                                   (11, "interp", 512)):
+            blob = table_bytes(kind)
+            if blob is None or not blob:
+                continue
+            check(len(blob) <= limit, path, f"{label} table too long")
+            check(blob[-1:] == b"\x00", path,
+                  f"{label} is not NUL-terminated")
+            text = blob[:-1]
+            check(b"\x00" not in text, path, f"{label} has an embedded NUL")
+            if kind == 7:
+                check(b"/" not in text and b"\\" not in text and
+                      text not in (b".", b".."), path,
+                      "soname is not a plain library name")
+            elif kind == 11:
+                check(text.startswith(b"/"), path, "interp is not absolute")
+            else:
+                for part in text.split(b":"):
+                    check(part.startswith(b"/"), path,
+                          "rpath entry is not an absolute path")
 
     def read_name(offset):
         """Decode a NUL-terminated, non-empty UTF-8 name of at most 255 bytes."""
@@ -315,6 +360,23 @@ def validate(path):
                 check(key not in seen, path,
                       f"duplicate export {name.decode('utf-8')}")
                 seen.add(key)
+    if v11:
+        # Per-symbol minor versions must name a real symbol, stay strictly
+        # increasing and reference the matching import/export table.
+        export_count = tables.get(4, (0, 0))[1]
+        for kind, label, limit in ((9, "import_versions", len(imports)),
+                                   (10, "export_versions", export_count)):
+            if kind not in tables:
+                continue
+            offset, count = tables[kind]
+            previous = -1
+            for i in range(count):
+                index, _minor = read_fields(data, offset + i * 8, [4, 4])
+                check(index is not None and index < limit, path,
+                      f"{label} row {i} symbol index out of range")
+                check(index is not None and index > previous, path,
+                      f"{label} rows are not strictly increasing")
+                previous = index if index is not None else previous
     if 5 in tables:
         reloc_offset, reloc_count = tables[5]
         for i in range(reloc_count):
